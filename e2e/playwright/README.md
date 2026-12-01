@@ -16,7 +16,7 @@ Useful overrides, set in the shell or in `e2e/playwright/.env` (copy `.env.examp
 
 | Variable | Default | Purpose |
 |---|---|---|
-| `MM_IMAGE` | `mattermostdevelopment/mattermost-enterprise-edition:master` | Server image (runs as amd64, emulated on Apple Silicon) |
+| `MM_IMAGE` | `mattermost/mattermost-enterprise-edition:release-11.11` | Server image (runs as amd64, emulated on Apple Silicon) |
 | `MM_PORT` | `8065` | Host port; must be the same for `e2e-env-up` and `e2e` |
 | `JIRA_FLAVOR` | `cloud` | `cloud` (OAuth 2.0 3LO) or `server` (Data Center, OAuth 1.0a) |
 | `FAKE_JIRA_PORT` | `8090` | Port fake-jira listens on |

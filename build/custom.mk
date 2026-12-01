@@ -19,7 +19,7 @@ E2E_FAKE_ATLASSIAN_URL ?= http://fake-jira:8090
 # The bundle leaves dist/ under an -e2e name so it can't be mistaken for, or deployed as, a release bundle.
 .PHONY: e2e-dist
 e2e-dist: ## Builds dist/e2e/ with Jira Cloud OAuth endpoints pointed at the E2E fake. Never ship this bundle.
-	$(MAKE) dist GO_BUILD_LDFLAGS='-ldflags="-s -w -X main.atlassianAuthBaseURL=$(E2E_FAKE_ATLASSIAN_URL) -X main.atlassianAPIBaseURL=$(E2E_FAKE_ATLASSIAN_URL)"'
+	COPYFILE_DISABLE=1 $(MAKE) dist GO_BUILD_LDFLAGS='-ldflags="-s -w -X main.atlassianAuthBaseURL=$(E2E_FAKE_ATLASSIAN_URL) -X main.atlassianAPIBaseURL=$(E2E_FAKE_ATLASSIAN_URL)"'
 	mkdir -p dist/e2e
 	mv dist/$(BUNDLE_NAME) dist/e2e/$(PLUGIN_ID)-$(PLUGIN_VERSION)-e2e.tar.gz
 	rm -rf dist/$(PLUGIN_ID)
