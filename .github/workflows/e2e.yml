@@ -93,6 +93,8 @@ jobs:
             e2e/playwright/test-results
           retention-days: 14
 
+  # The jobs below (contract-drift, real-cloud-parity, real-jira) only run on the nightly schedule.
+  # GitHub runs schedules from the default branch, so they run on master and never on release branches.
   contract-drift:
     name: fake-jira contract drift
     if: github.event_name == 'schedule'
