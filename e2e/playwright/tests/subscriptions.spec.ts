@@ -8,7 +8,7 @@ import {jiraFlavor, jiraInstanceURL, mattermostURL, pluginId} from '../support/c
 import {expect, test, type JiraFixture} from '../support/fixture';
 import {connectUserViaKV, loadWebhookFixture, sendSubscriptionWebhook} from '../support/jira';
 import {patchPluginSettings} from '../support/plugin';
-import {openChannel, pickOption, runSlashCommand} from '../support/ui';
+import {openChannel, pickOption, submitMessage, runSlashCommand} from '../support/ui';
 
 type SubscriptionFilters = {
     events: string[];
@@ -52,7 +52,7 @@ async function channelMessages(jira: JiraFixture, channelId: string) {
 
 async function openSubscriptions(pw: PlaywrightExtended, jira: JiraFixture) {
     const {page, channelsPage} = await openChannel(pw, jira);
-    await channelsPage.postMessage('/jira subscribe');
+    await submitMessage(channelsPage, '/jira subscribe');
     return {page, modal: page.getByRole('dialog', {name: /Jira subscription/})};
 }
 
@@ -213,7 +213,7 @@ test.describe('channel subscriptions', () => {
 
             // # Remove the channel admin role and list again
             await jira.adminClient.updateChannelMemberSchemeRoles(jira.channel.id, jira.user.id, true, false);
-            await channelsPage.postMessage('/jira subscribe list');
+            await submitMessage(channelsPage, '/jira subscribe list');
 
             // * Verify the command is refused
             await expect(reply).toContainText('You don\'t have permission to manage subscriptions in this channel (is not channel admin).');
@@ -229,7 +229,7 @@ test.describe('channel subscriptions', () => {
         // # Open the modal and press Escape
         const {page, channelsPage} = await openChannel(pw, jira);
         const modal = page.getByRole('dialog', {name: /Jira subscription/});
-        await channelsPage.postMessage('/jira subscribe');
+        await submitMessage(channelsPage, '/jira subscribe');
         await expect(modal).toBeVisible();
         await page.keyboard.press('Escape');
 
@@ -237,7 +237,7 @@ test.describe('channel subscriptions', () => {
         await expect(modal).toBeHidden();
 
         // # Reopen it, start a subscription and type a name, then click the backdrop
-        await channelsPage.postMessage('/jira subscribe');
+        await submitMessage(channelsPage, '/jira subscribe');
         await modal.getByRole('button', {name: 'Create subscription'}).click();
         await modal.getByPlaceholder('Name').fill('Unsaved');
         await page.mouse.click(5, 5);
