@@ -76,7 +76,7 @@ async function runSlashCommand(channelsPage: ChannelsPage, command: string) {
     // Enter can be taken by the command or @mention autocomplete instead of sending.
     await expect(async () => {
         await textbox.press('Enter');
-        await expect(textbox).toHaveValue('', {timeout: 2000});
+        await expect(textbox).toBeEmpty({timeout: 2000});
     }).toPass({timeout: 15_000});
 }
 
