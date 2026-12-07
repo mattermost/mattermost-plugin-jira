@@ -15,6 +15,7 @@ export default class FullScreenModal extends React.Component {
         show: PropTypes.bool.isRequired,
         children: PropTypes.node.isRequired,
         onClose: PropTypes.func.isRequired,
+        ariaLabel: PropTypes.string,
     };
 
     componentDidMount() {
@@ -45,7 +46,11 @@ export default class FullScreenModal extends React.Component {
                 timeout={ANIMATION_DURATION}
                 appear={true}
             >
-                <div className='FullScreenModal FullScreenModal--compact'>
+                <div
+                    className='FullScreenModal FullScreenModal--compact'
+                    role='dialog'
+                    aria-label={this.props.ariaLabel}
+                >
                     <CloseIcon
                         className='close-x'
                         onClick={this.close}
