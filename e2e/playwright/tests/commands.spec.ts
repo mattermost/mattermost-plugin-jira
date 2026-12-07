@@ -7,7 +7,7 @@ import {fakeJira} from '../support/fake_jira';
 import {expect, test} from '../support/fixture';
 import {connectUserViaKV} from '../support/jira';
 import {readConnection} from '../support/kv';
-import {runSlashCommand} from '../support/ui';
+import {submitMessage, runSlashCommand} from '../support/ui';
 
 const issue = fakeIssues[0];
 
@@ -126,20 +126,20 @@ test.describe('account commands', () => {
         await expect(reply).not.toContainText('For System Administrators');
 
         // # List instances as a regular user
-        await channelsPage.postMessage('/jira instance list');
+        await submitMessage(channelsPage, '/jira instance list');
 
         // * Verify the command is refused
         await expect(reply).toContainText('/jira instance list can only be run by a system administrator.');
 
         // # Promote the user, then ask for help and list instances again
         await jira.adminClient.updateUserRoles(jira.user.id, 'system_user system_admin');
-        await channelsPage.postMessage('/jira help');
+        await submitMessage(channelsPage, '/jira help');
 
         // * Verify the admin section is listed
         await expect(reply).toContainText('For System Administrators');
 
         // # List instances again
-        await channelsPage.postMessage('/jira instance list');
+        await submitMessage(channelsPage, '/jira instance list');
 
         // * Verify the installed instance is listed
         await expect(reply.getByRole('table')).toContainText(jiraInstanceURL);

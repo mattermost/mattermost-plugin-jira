@@ -1,7 +1,7 @@
 // Copyright (c) 2015-present Mattermost, Inc. All Rights Reserved.
 // See LICENSE.txt for license information.
 
-import type {PlaywrightExtended} from '@mattermost/playwright-lib';
+import type {ChannelsPage, PlaywrightExtended} from '@mattermost/playwright-lib';
 import type {Locator, Page} from '@playwright/test';
 
 import {pluginId} from './constants';
@@ -34,9 +34,16 @@ export async function pickOption(page: Page, field: Locator, option: string) {
     await page.getByRole('option', {name: option, exact: true}).click();
 }
 
+// playwright-lib's postMessage reads the composer with inputValue(), which fails on the rich-text editor in newer servers.
+export async function submitMessage(channelsPage: ChannelsPage, message: string) {
+    const {postCreate} = channelsPage.centerView;
+    await postCreate.input.fill(message);
+    await postCreate.sendMessageButton.click();
+}
+
 // Slash command replies are ephemeral, so they only exist in the browser that ran the command.
 export async function runSlashCommand(pw: PlaywrightExtended, jira: JiraFixture, command: string) {
     const {page, channelsPage} = await openChannel(pw, jira);
-    await channelsPage.postMessage(command);
+    await submitMessage(channelsPage, command);
     return {page, channelsPage, reply: (await channelsPage.centerView.getLastPost()).body};
 }

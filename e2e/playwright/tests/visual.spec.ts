@@ -9,6 +9,7 @@ import {jiraInstanceURL, mattermostURL, pluginId} from '../support/constants';
 import {fakeJira} from '../support/fake_jira';
 import {expect, test, type JiraFixture} from '../support/fixture';
 import {connectUserViaKV, loadWebhookFixture, sendLegacyWebhook} from '../support/jira';
+import {submitMessage} from '../support/ui';
 
 test.describe('visual', {tag: '@visual'}, () => {
     // eslint-disable-next-line no-process-env
@@ -85,7 +86,7 @@ test.describe('visual', {tag: '@visual'}, () => {
         await jira.adminClient.updateUserRoles(jira.user.id, 'system_user system_admin');
         await connectUserViaKV(jira.user.id);
         const {page, channelsPage} = await openChannel(pw, jira);
-        await channelsPage.postMessage('/jira subscribe');
+        await submitMessage(channelsPage, '/jira subscribe');
         return {page, modal: page.getByRole('dialog', {name: /Jira subscription/})};
     }
 
@@ -249,7 +250,7 @@ test.describe('visual', {tag: '@visual'}, () => {
         // # View an issue with the slash command
         await connectUserViaKV(jira.user.id);
         const {channelsPage} = await openChannel(pw, jira);
-        await channelsPage.postMessage(`/jira view ${fakeIssues[0].key}`);
+        await submitMessage(channelsPage, `/jira view ${fakeIssues[0].key}`);
         const post = await channelsPage.centerView.getLastPost();
         await expect(post.body.getByRole('button', {name: 'Share publicly'})).toBeVisible();
         await settle(pw, post.body);

@@ -6,7 +6,7 @@ import {jiraFlavor} from '../support/constants';
 import {fakeJira} from '../support/fake_jira';
 import {expect, test} from '../support/fixture';
 import {connectUserViaKV} from '../support/jira';
-import {openChannel, openPostAction, pickOption} from '../support/ui';
+import {openChannel, openPostAction, pickOption, submitMessage} from '../support/ui';
 
 const postMessage = 'Checkout button overlaps the cart total on a 375px viewport';
 const summary = 'Checkout button hides the cart total';
@@ -73,7 +73,7 @@ test.describe('create issue', () => {
     test('opens create issue modal from /jira create', {tag: '@jira_plugin'}, async ({pw, jira}) => {
         // # Run /jira create with a description
         const {page, channelsPage} = await openChannel(pw, jira);
-        await channelsPage.postMessage('/jira create Nightly export stalls on archived channels');
+        await submitMessage(channelsPage, '/jira create Nightly export stalls on archived channels');
         const dialog = page.getByRole('dialog', {name: 'Create Jira issue'});
 
         // # Choose project and issue type
@@ -155,7 +155,7 @@ test.describe('create issue', () => {
 test('asks unconnected user to connect on /jira create', {tag: '@jira_plugin'}, async ({pw, jira}) => {
     // # Run /jira create without a Jira connection
     const {page, channelsPage} = await openChannel(pw, jira);
-    await channelsPage.postMessage('/jira create Nightly export stalls');
+    await submitMessage(channelsPage, '/jira create Nightly export stalls');
 
     // * Verify the user is asked to connect and no modal opens
     await expect((await channelsPage.centerView.getLastPost()).body).toContainText('Your Mattermost account is not connected to Jira.');
