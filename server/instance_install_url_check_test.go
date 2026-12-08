@@ -195,11 +195,15 @@ func TestInstallInstanceErrorDoesNotLeakTargetDetails(t *testing.T) {
 			t.Run(name+"/"+entryName, func(t *testing.T) {
 				p, store := setupInstallURLCheckPlugin(t, tc.allowedInternal)
 
-				err := install(p, tc.targetURL(t))
+				targetURL := tc.targetURL(t)
+				err := install(p, targetURL)
 
 				require.Error(t, err)
+				// Some errors echo the URL the admin entered; drop it so a random
+				// test server port (e.g. 40431) can't match a forbidden substring.
+				msg := strings.ToLower(strings.ReplaceAll(err.Error(), targetURL, "<target>"))
 				for _, s := range tc.forbidden {
-					assert.NotContains(t, strings.ToLower(err.Error()), strings.ToLower(s))
+					assert.NotContains(t, msg, strings.ToLower(s))
 				}
 				instancesStored, _ := store.writes()
 				assert.Equal(t, 0, instancesStored)
