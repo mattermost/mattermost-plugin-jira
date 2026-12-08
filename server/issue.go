@@ -1355,7 +1355,7 @@ func getIssueFieldValue(issue *jira.Issue, key string) StringSet {
 	return NewStringSet()
 }
 
-func (p *Plugin) getIssueAsSlackAttachment(instance Instance, connection *Connection, issueKey string, showActions bool) ([]*model.SlackAttachment, error) {
+func (p *Plugin) getIssueAsSlackAttachment(instance Instance, connection *Connection, issueKey string, showActions bool) ([]*model.MessageAttachment, error) {
 	client, err := instance.GetClient(connection)
 	if err != nil {
 		return nil, err
@@ -1630,7 +1630,7 @@ func (p *Plugin) GetIssueByKey(instanceID, mattermostUserID types.ID, issueKey s
 }
 
 func (p *Plugin) GetIssueDataWithAPIToken(issueID string, instance Instance) (*jira.Issue, error) {
-	client := &http.Client{}
+	client := p.instanceHTTPClient(instance, 0)
 	req, err := http.NewRequest(http.MethodGet, fmt.Sprintf("%s/rest/api/2/issue/%s", instance.GetJiraBaseURL(), issueID), nil)
 	if err != nil {
 		return nil, errors.Wrapf(err, "failed to create http request for fetching issue data. IssueID: %s", issueID)
@@ -1678,7 +1678,7 @@ func (p *Plugin) GetWatchersWithAPIToken(issueKeyOrID string, instance Instance)
 		apiVersion = "3"
 	}
 
-	httpClient := &http.Client{Timeout: 30 * time.Second}
+	httpClient := p.instanceHTTPClient(instance, 30*time.Second)
 	req, err := http.NewRequest(http.MethodGet, fmt.Sprintf("%s/rest/api/%s/issue/%s/watchers", instance.GetJiraBaseURL(), apiVersion, issueKeyOrID), nil)
 	if err != nil {
 		return nil, errors.Wrapf(err, "failed to create HTTP request for fetching watchers. Issue: %s", issueKeyOrID)
@@ -1964,7 +1964,7 @@ type ProjectSearchResponse struct {
 
 func (p *Plugin) GetProjectListWithAPIToken(instance Instance) (*jira.ProjectList, error) {
 	instanceID := instance.GetID().String()
-	client := &http.Client{}
+	client := p.instanceHTTPClient(instance, 0)
 	req, err := http.NewRequest(http.MethodGet, fmt.Sprintf("%s/rest/api/3/project/search", instance.GetJiraBaseURL()), nil)
 	if err != nil {
 		return nil, errors.Wrapf(err, "failed to create HTTP request for fetching project list data. InstanceID: %s", instanceID)
