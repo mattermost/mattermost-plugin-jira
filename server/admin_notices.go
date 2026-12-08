@@ -1,0 +1,91 @@
+// Copyright (c) 2017-present Mattermost, Inc. All Rights Reserved.
+// See LICENSE.txt for license information.
+
+package main
+
+import (
+	"fmt"
+
+	"github.com/mattermost/mattermost/server/public/model"
+	"github.com/mattermost/mattermost/server/public/pluginapi"
+
+	"github.com/mattermost/mattermost-plugin-jira/server/utils/types"
+)
+
+const (
+	prefixAdminNotice          = "admin_notice_"
+	adminNoticeBlockedInstance = "blocked_instance_"
+	adminListPerPage           = 100
+)
+
+// blockedInstanceNotice must only name the installed URL: on Cloud the admin
+// is untrusted, so it must not reveal resolved addresses or what was reached.
+const blockedInstanceNotice = ":warning: **Jira %s is being blocked**\n\n" +
+	"The Jira plugin only connects to internal network addresses that are allowed in " +
+	"**System Console > Environment > Developer > Allow untrusted internal connections to**. " +
+	"Requests to this Jira instance are being refused, so users can't connect their accounts, " +
+	"and commands and notifications for it won't work.\n\n" +
+	"To fix it, add `%s` or its IP range to that setting. " +
+	"If it is already allowed, Jira is redirecting requests to another internal address: " +
+	"check Jira's base URL and any proxy in front of it, and the Mattermost server logs for details."
+
+func (p *Plugin) notifyAdminsIfInstanceBlocked(instance Instance) {
+	p.notifyAdminsOnce(adminNoticeBlockedInstance, instance.GetID(),
+		fmt.Sprintf(blockedInstanceNotice, instance.GetJiraBaseURL(), jiraURLHost(instance.GetJiraBaseURL())))
+}
+
+func (p *Plugin) notifyAdminsOnce(notice string, instanceID types.ID, message string) {
+	if !p.markOnce(prefixAdminNotice+notice, instanceID) {
+		return
+	}
+
+	adminIDs, err := p.listSystemAdminIDs()
+	if err != nil {
+		p.client.Log.Warn("Failed to list system admins for admin notice", "notice", notice, "error", err.Error())
+		p.unmarkOnce(prefixAdminNotice+notice, instanceID)
+		return
+	}
+	for _, adminID := range adminIDs {
+		if _, err := p.CreateBotDMtoMMUserID(adminID, "%s", message); err != nil {
+			p.client.Log.Warn("Failed to send admin notice", "notice", notice, "userID", adminID, "error", err.Error())
+		}
+	}
+}
+
+func (p *Plugin) markOnce(prefix string, instanceID types.ID) bool {
+	firstTime, err := p.client.KV.Set(hashkey(prefix, instanceID.String()), []byte("1"), pluginapi.SetAtomic(nil))
+	if err != nil {
+		p.client.Log.Warn("Failed to record one-time marker", "prefix", prefix, "instance", instanceID.String(), "error", err.Error())
+		return false
+	}
+	return firstTime
+}
+
+func (p *Plugin) unmarkOnce(prefix string, instanceID types.ID) {
+	if err := p.client.KV.Delete(hashkey(prefix, instanceID.String())); err != nil {
+		p.client.Log.Warn("Failed to clear one-time marker", "prefix", prefix, "instance", instanceID.String(), "error", err.Error())
+	}
+}
+
+func (p *Plugin) listSystemAdminIDs() ([]string, error) {
+	var ids []string
+	for page := 0; ; page++ {
+		users, err := p.client.User.List(&model.UserGetOptions{
+			Role:    model.SystemAdminRoleId,
+			Active:  true,
+			Page:    page,
+			PerPage: adminListPerPage,
+		})
+		if err != nil {
+			return nil, err
+		}
+		for _, user := range users {
+			if !user.IsBot {
+				ids = append(ids, user.Id)
+			}
+		}
+		if len(users) < adminListPerPage {
+			return ids, nil
+		}
+	}
+}
