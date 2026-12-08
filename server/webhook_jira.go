@@ -103,7 +103,7 @@ func (jwh *JiraWebhook) expandIssueWithAPIToken(p *Plugin, instance Instance, no
 		return errors.Wrap(noUserErr, "cannot create subscription posts for this event without a connected Jira author or an Admin API Token")
 	}
 
-	issue, err := p.GetIssueDataWithAPIToken(jwh.Issue.Key, instance.GetID().String())
+	issue, err := p.GetIssueDataWithAPIToken(jwh.Issue.Key, instance)
 	if err != nil {
 		return err
 	}

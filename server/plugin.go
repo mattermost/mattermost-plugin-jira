@@ -159,6 +159,8 @@ type Plugin struct {
 	// enterprise features
 	enterpriseChecker enterprise.Checker
 
+	restrictedTransport atomic.Pointer[restrictedTransport]
+
 	// Telemetry package copied inside repository, should be changed
 	// to pluginapi's one (0.1.3+) when min_server_version is safe to point at 7.x
 
@@ -500,7 +502,7 @@ func (p *Plugin) SetupAutolink(instances *Instances) {
 }
 
 func (p *Plugin) AddAutolinksForCloudInstance(instance Instance) error {
-	plist, err := p.GetProjectListWithAPIToken(instance.GetID().String())
+	plist, err := p.GetProjectListWithAPIToken(instance)
 	if err != nil {
 		return fmt.Errorf("error getting project list: %w", err)
 	}
