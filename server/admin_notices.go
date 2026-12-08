@@ -5,6 +5,8 @@ package main
 
 import (
 	"fmt"
+	"net/url"
+	"strings"
 
 	"github.com/mattermost/mattermost/server/public/model"
 	"github.com/mattermost/mattermost/server/public/pluginapi"
@@ -91,4 +93,12 @@ func (p *Plugin) listSystemAdminIDs() ([]string, error) {
 			return ids, nil
 		}
 	}
+}
+
+func jiraURLHost(rawURL string) string {
+	u, err := url.Parse(rawURL)
+	if err != nil {
+		return ""
+	}
+	return strings.ToLower(u.Hostname())
 }

@@ -70,7 +70,7 @@ func newCloudInstance(p *Plugin, key types.ID, installed bool, rawASC string, as
 }
 
 func (p *Plugin) installInactiveCloudInstance(rawURL string, actingUserID string) (jiraURL, setupRoutingSecret string, err error) {
-	jiraURL, err = utils.CheckJiraURL(p.GetSiteURL(), rawURL, false)
+	jiraURL, err = utils.CheckJiraURL(p.restrictedHTTPClient(jiraRequestTimeout), p.GetSiteURL(), rawURL, false)
 	if err != nil {
 		return "", "", err
 	}

@@ -58,6 +58,15 @@ func (s *recordingInstanceStore) StoreInstances(*Instances) error {
 	s.storedLists++
 	return nil
 }
+func (s *recordingInstanceStore) CreateInactiveCloudInstance(types.ID, string) (string, error) {
+	return "", nil
+}
+
+func (s *recordingInstanceStore) LoadPendingCloudSetupRoute(types.ID) (types.ID, error) {
+	return "", nil
+}
+func (s *recordingInstanceStore) StorePendingCloudSetupRoute(types.ID, types.ID) error { return nil }
+func (s *recordingInstanceStore) DeletePendingCloudSetupRoute(types.ID) error          { return nil }
 
 func (s *recordingInstanceStore) writes() (int, int) {
 	s.mu.Lock()
@@ -297,6 +306,15 @@ type singleInstanceStore struct {
 	instance Instance
 }
 
+func (s *singleInstanceStore) CreateInactiveCloudInstance(types.ID, string) (string, error) {
+	return "", nil
+}
+
+func (s *singleInstanceStore) LoadPendingCloudSetupRoute(types.ID) (types.ID, error) {
+	return "", nil
+}
+func (s *singleInstanceStore) StorePendingCloudSetupRoute(types.ID, types.ID) error { return nil }
+func (s *singleInstanceStore) DeletePendingCloudSetupRoute(types.ID) error          { return nil }
 func (s *singleInstanceStore) LoadInstance(types.ID) (Instance, error) {
 	return s.instance, nil
 }
