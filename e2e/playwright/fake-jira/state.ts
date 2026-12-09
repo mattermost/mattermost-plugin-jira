@@ -6,6 +6,9 @@ export type JournalEntry = {
     path: string;
     query: Record<string, string>;
     body: unknown;
+
+    // How the request authenticated, without the secret: `basic <user>`, `bearer`, `oauth1` or `none`.
+    auth: string;
 };
 
 export type CloudSite = {
@@ -31,6 +34,9 @@ export type FakeJiraState = {
     faults: Map<string, number>;
     contractViolations: string[];
     createdIssues: CreatedIssue[];
+
+    // Lifetime of access tokens issued from now on; the upgrade seed shortens it so the next build must refresh.
+    accessTokenTtlSeconds: number;
 };
 
 export type CreatedIssue = {id: string; key: string; summary: string; description: string; labels: string[]; issueTypeId: string};
@@ -54,6 +60,14 @@ export const fakeCloudUser = {
     active: true,
     timeZone: 'UTC',
 };
+
+// An admin's API token (Cloud: Basic auth with the email; Data Center: a personal access token sent as Bearer),
+// as entered in the plugin's Admin API Token and Admin Email settings.
+export const fakeAdminAPIToken = {email: 'e2e-jira-admin@example.com', token: 'e2e-admin-api-token'};
+
+// A Team custom field (Atlassian Teams). The plugin discovers its key from GET /field and stores it as team_field_keys.
+export const fakeTeamField = {id: 'customfield_10001', name: 'Team', schemaType: 'team', custom: 'com.atlassian.jira.plugin.system.customfieldtypes:atlassian-team', customId: 10001};
+export const fakeTeam = {id: '36885b3c-1bf0-4f85-a357-c5b858c31de4', name: 'E2E Team'};
 
 export function serverUser(baseURL: string) {
     return {self: `${baseURL}/rest/api/2/user?username=${fakeJiraUser.name}`, ...fakeJiraUser};
@@ -208,10 +222,36 @@ export function issueComment(site: CloudSite, issueId: string, body: string) {
     return {self: `${site.siteURL}/rest/api/2/issue/${issueId}/comment/20000`, id: '20000', author, updateAuthor: author, body, created: now, updated: now};
 }
 
+// Nobody watches the fake's issues, so watcher notifications go nowhere.
+export function issueWatchers(site: CloudSite, issueId: string) {
+    return {self: `${site.siteURL}/rest/api/2/issue/${issueId}/watchers`, isWatching: false, watchCount: 0, watchers: []};
+}
+
 // Cloud only shows other users' email addresses when their profile visibility allows it, so it's left out.
 export function assignableUsers(site: CloudSite, query: string) {
     const {emailAddress, ...user} = cloudUser(site);
     return [user].filter((u) => u.displayName.toLowerCase().includes(query.toLowerCase()) || emailAddress.startsWith(query.toLowerCase()));
+}
+
+export function fieldList() {
+    const system = (id: string, name: string, type: string) => ({
+        id, key: id, name, custom: false, orderable: true, navigable: true, searchable: true, clauseNames: [id], schema: {type, system: id},
+    });
+    return [
+        system('summary', 'Summary', 'string'),
+        system('priority', 'Priority', 'priority'),
+        {
+            id: fakeTeamField.id,
+            key: fakeTeamField.id,
+            name: fakeTeamField.name,
+            custom: true,
+            orderable: true,
+            navigable: true,
+            searchable: true,
+            clauseNames: [`cf[${fakeTeamField.customId}]`, fakeTeamField.name],
+            schema: {type: fakeTeamField.schemaType, custom: fakeTeamField.custom, customId: fakeTeamField.customId},
+        },
+    ];
 }
 
 export function serverInfo(baseURL: string) {
@@ -230,5 +270,6 @@ export function defaultState(baseURL: string, cloud: CloudSite): FakeJiraState {
         faults: new Map(),
         contractViolations: [],
         createdIssues: [],
+        accessTokenTtlSeconds: 3600,
     };
 }

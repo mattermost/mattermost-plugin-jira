@@ -8,14 +8,18 @@ import {loginAdmin} from './support/admin';
 import {fakeCloudSite, fakeJiraControlURL, fakeJiraPort, fakeJiraURL} from './support/constants';
 import {fakeJira} from './support/fake_jira';
 import {installPlugin} from './support/plugin';
+import {upgradeFrom} from './support/upgrade';
 
 export default async function globalSetup() {
     await baseGlobalSetup();
 
     const teardown = await startOrReuseFakeJira();
 
-    const adminClient = await loginAdmin();
-    await installPlugin(adminClient, 'e2e');
+    // An upgrade run installs the base release in upgrade-seed and this build in upgrade-apply.
+    if (!upgradeFrom()) {
+        const adminClient = await loginAdmin();
+        await installPlugin(adminClient, 'e2e');
+    }
 
     return teardown;
 }

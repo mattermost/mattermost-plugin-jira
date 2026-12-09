@@ -55,6 +55,42 @@ Useful overrides, set in the shell or in `e2e/playwright/.env` (copy `.env.examp
 match on any machine and in CI (a non-blocking job). After an intended UI change, run
 `npm run test:visual-update-snapshots`, look at the new PNGs, and commit them.
 
+## Upgrade tests
+
+With `E2E_UPGRADE_FROM` set, `npm test` runs only the upgrade projects: it installs a released bundle, seeds data
+through that release's own flows, upgrades to `dist/e2e/`, and checks the data still works. Without it, nothing changes.
+
+```sh
+export COMPOSE_FILE=docker-compose.yml:docker-compose.upgrade.yml MM_IMAGE=mattermost/mattermost-enterprise-edition:release-12.0
+docker compose up -d --wait
+make -C ../.. e2e-dist
+E2E_UPGRADE_FROM=latest npm test   # or v5.0.0
+```
+
+| Project | What it does |
+|---|---|
+| `upgrade-seed` | Wipes the plugin's KV and config, installs the base release, sets an Admin API Token, installs a Data Center and a Cloud OAuth 2.0 instance through the wizard, connects a user to each through the OAuth flows, creates subscriptions (one with a team filter) and a template, delivers webhooks, and snapshots the KV records into `results/upgrade/state.json` |
+| `upgrade-apply` | Installs `dist/e2e/` over it and fails on any plugin error logged after the new version installs |
+| `upgrade-verify` | `tests/upgrade/verify/`: secrets not regenerated, settings and the Admin API Token kept, KV records unchanged, users still connected (the Cloud user's token refreshes; the Connect migration marker is written and the user is not disconnected), subscriptions and team filters still deliver, comments still thread, `/jira view` works |
+| `upgrade-cleanup` | Teardown of the seed: disables the plugin and wipes its KV and config. `E2E_UPGRADE_KEEP_DATA=1` keeps them for debugging |
+
+- `latest` is the newest release of the build's major that is not newer than the build (a master build reports the
+  last tag, so a newer maintenance tag is skipped). Any older tag, including an older major, can be named. CI runs
+  `latest` and `v5.0.0`, the last release with Atlassian Connect, from `.github/workflows/e2e-upgrade.yml`: daily,
+  on PRs touching stored data, and on demand. It is non-blocking. Bundles are downloaded from GitHub releases;
+  set `GH_TOKEN` to avoid rate limits.
+- Released bundles call `https://auth.atlassian.com` and `https://api.atlassian.com` directly. The compose override
+  adds a TLS gateway with those names as network aliases, forwarding to fake-jira, and a throwaway CA that Mattermost
+  trusts through `SSL_CERT_FILE`. The browser leg is handled by rewriting the plugin's `/user/connect` redirect to
+  fake-jira, since Playwright cannot route redirect hops; a guard fails the test if the browser reaches a real
+  Atlassian host.
+- `make e2e-dist` compiles fake-jira's URL into the new build. If you change `FAKE_JIRA_PORT`, build with
+  `E2E_FAKE_ATLASSIAN_URL=http://fake-jira:<port>`; `upgrade-apply` fails with a hint if they differ.
+- The seed wipes the plugin's data. Run it against a stack of its own: set `COMPOSE_PROJECT_NAME`, `MM_PORT`,
+  `FAKE_JIRA_PORT` and `PW_BROWSER_PORT` to values no other stack uses.
+- Releases before v5.0.0 store most settings with PascalCase keys and keep the team field in memory; the specs allow
+  for that. Upgrades from v4.8.x run only when named explicitly and are not part of CI.
+
 ## Gotchas
 
 - The plugin rejects a `localhost` SiteURL, so everything uses `127.0.0.1`.

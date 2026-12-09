@@ -79,6 +79,33 @@ export function writeConnection(instanceId: string, mattermostUserId: string, co
     upsert({[md5(`${instanceId}/${mattermostUserId}`)]: connection});
 }
 
+// Mirrors server/kv.go keyWithInstanceID().
+export function instanceKey(instanceId: string, key: string) {
+    return md5(`${instanceId}/${key}`);
+}
+
+// Mirrors server/kv.go hashkey().
+export function hashKey(prefix: string, key: string) {
+    return `${prefix}${md5(key)}`;
+}
+
+// Reads a plugin KV value as stored, or undefined when the key is missing. Upgrade specs use it to read values back,
+// never to write them.
+export function readKV(key: string): string | undefined {
+    const out = psql(`SELECT encode(pvalue, 'base64') FROM pluginkeyvaluestore WHERE pluginid = '${pluginId}' AND pkey = ${quote(key)};`, ['-A', '-t']);
+    return out.trim() ? Buffer.from(out.replace(/\s/g, ''), 'base64').toString('utf8') : undefined;
+}
+
+export function readKVJSON<T = unknown>(key: string): T | undefined {
+    const value = readKV(key);
+    return value === undefined ? undefined : JSON.parse(value);
+}
+
+// Removes every plugin KV row, so an upgrade seed starts from a fresh install. Only while the plugin is disabled.
+export function deleteAllKV() {
+    psql(`DELETE FROM pluginkeyvaluestore WHERE pluginid = '${pluginId}';`);
+}
+
 function upsert(entries: Record<string, unknown>) {
     const values = Object.entries(entries).map(([key, value]) => `('${pluginId}', ${quote(key)}, convert_to(${quote(JSON.stringify(value))}, 'UTF8'), 0)`);
     psql(`INSERT INTO pluginkeyvaluestore (pluginid, pkey, pvalue, expireat) VALUES ${values.join(', ')}

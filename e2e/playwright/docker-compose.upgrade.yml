@@ -1,0 +1,57 @@
+# Additions to docker-compose.yml for the upgrade tests (README, "Upgrade tests"):
+#   COMPOSE_FILE=docker-compose.yml:docker-compose.upgrade.yml docker compose up -d --wait
+#
+# Released bundles call https://auth.atlassian.com and https://api.atlassian.com for Jira Cloud
+# (OAuth 2.0); only `make e2e-dist` builds point them at fake-jira. Here those hosts are network
+# aliases of a TLS gateway that forwards to fake-jira, and Mattermost trusts the gateway's throwaway
+# CA through SSL_CERT_FILE (system roots plus that CA). No other Atlassian host resolves to it.
+
+x-atlassian-hosts: &atlassian-hosts auth.atlassian.com api.atlassian.com
+
+services:
+  atlassian-certs:
+    image: alpine:3.20
+    command: sh -c "apk add --no-cache openssl ca-certificates >/dev/null && sh /gen-certs.sh"
+    volumes:
+      - atlassian-certs:/certs
+      - ./fake-jira/atlassian/gen-certs.sh:/gen-certs.sh:ro
+    environment:
+      ATLASSIAN_HOSTS: *atlassian-hosts
+
+  atlassian-gateway:
+    image: node:24-alpine
+    command: node /app/gateway.mjs
+    depends_on:
+      atlassian-certs:
+        condition: service_completed_successfully
+    extra_hosts:
+      - "fake-jira:host-gateway"
+    volumes:
+      - ./fake-jira/atlassian/gateway.mjs:/app/gateway.mjs:ro
+      - atlassian-certs:/certs:ro
+    environment:
+      # fake-jira runs in the Playwright process on the host (global_setup.ts).
+      FAKE_JIRA_URL: http://fake-jira:${FAKE_JIRA_PORT:-8090}
+    networks:
+      default:
+        aliases:
+          - auth.atlassian.com
+          - api.atlassian.com
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:8080/health').then((r) => process.exit(r.ok ? 0 : 1), () => process.exit(1))"]
+      interval: 2s
+      timeout: 5s
+      retries: 30
+
+  mattermost:
+    depends_on:
+      atlassian-gateway:
+        condition: service_healthy
+    volumes:
+      - atlassian-certs:/certs:ro
+    environment:
+      # Read by Go on Linux, so also by plugin processes, which inherit the server's environment.
+      SSL_CERT_FILE: /certs/ca-bundle.crt
+
+volumes:
+  atlassian-certs: {}

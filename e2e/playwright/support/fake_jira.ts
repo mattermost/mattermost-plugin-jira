@@ -29,4 +29,7 @@ export const fakeJira = {
     contractViolations: (): Promise<string[]> => control('GET', '/contract-violations'),
     issueTokens: (): Promise<{access_token: string; refresh_token: string; expires_in: number}> => control('POST', '/tokens'),
     fault: (method: string, path: string, status: number) => control('POST', '/fault', {method, path, status}),
+
+    // Lifetime of the access tokens fake-jira issues from now on (until reset).
+    setAccessTokenTtl: (seconds: number) => control('POST', '/config', {accessTokenTtlSeconds: seconds}),
 };
