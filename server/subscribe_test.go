@@ -2261,6 +2261,27 @@ func TestCleanupSubscriptionsInEmptiedChannel(t *testing.T) {
 		api.AssertNotCalled(t, "CreatePost", mock.Anything)
 	})
 
+	t.Run("keeps the next instance's subscriptions when a member joins during the first instance's cleanup", func(t *testing.T) {
+		api, p := setup(t, []ChannelSubscription{newSub("sub1______________________", "Bugs", channelID)})
+		p.instanceStore = p.getMockInstanceStoreKV(2)
+		secondBytes, err := json.Marshal(withExistingChannelSubscriptions([]ChannelSubscription{newSub("sub2______________________", "Tasks", channelID)}))
+		require.NoError(t, err)
+		api.On("KVGet", keyWithInstanceID(mockInstance2URL, JiraSubscriptionsKey)).Return(secondBytes, nil)
+
+		api.On("GetChannel", channelID).Return(&model.Channel{Id: channelID, Type: model.ChannelTypeOpen}, nil)
+		api.On("GetChannelStats", channelID).Return(&model.ChannelStats{ChannelId: channelID, MemberCount: 0}, nil).Twice()
+		api.On("KVSetWithOptions", mock.Anything, mock.Anything, mock.AnythingOfType("model.PluginKVSetOptions")).Return(true, nil).Once()
+		api.On("CreatePost", mock.AnythingOfType("*model.Post")).Return(&model.Post{Id: "closingpost"}, nil).Once()
+		api.On("GetChannelStats", channelID).Return(&model.ChannelStats{ChannelId: channelID, MemberCount: 1}, nil)
+		api.On("GetUsersInChannel", channelID, model.ChannelSortByUsername, 0, emptyChannelScanPageSize).
+			Return([]*model.User{{Id: "joineduser"}}, nil)
+
+		p.cleanupSubscriptionsInEmptiedChannel(channelID)
+
+		api.AssertNumberOfCalls(t, "KVSetWithOptions", 1)
+		api.AssertNumberOfCalls(t, "CreatePost", 1)
+	})
+
 	t.Run("keeps subscriptions while a human member remains", func(t *testing.T) {
 		api, p := setup(t, []ChannelSubscription{newSub("sub1______________________", "Bugs", channelID)})
 
