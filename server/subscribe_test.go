@@ -2190,6 +2190,41 @@ func TestCleanupSubscriptionsInEmptiedChannel(t *testing.T) {
 		api.AssertExpectations(t)
 	})
 
+	emptyChannel := func(api *plugintest.API) {
+		api.On("GetChannel", channelID).Return(&model.Channel{Id: channelID, Type: model.ChannelTypeOpen}, nil)
+		api.On("GetChannelStats", channelID).Return(&model.ChannelStats{ChannelId: channelID, MemberCount: 0}, nil)
+		api.On("KVSetWithOptions", testSubKey, mock.Anything, mock.AnythingOfType("model.PluginKVSetOptions")).Return(true, nil)
+	}
+
+	t.Run("lists subscription names in the closing message without escaping them", func(t *testing.T) {
+		api, p := setup(t, []ChannelSubscription{newSub("sub1______________________", `Ops "night" watch`, channelID)})
+		emptyChannel(api)
+
+		var message string
+		api.On("CreatePost", mock.AnythingOfType("*model.Post")).Run(func(args mock.Arguments) {
+			message = args.Get(0).(*model.Post).Message
+		}).Return(&model.Post{Id: "closingpost"}, nil)
+
+		p.cleanupSubscriptionsInEmptiedChannel(channelID)
+
+		assert.Contains(t, message, `* "Ops "night" watch"`)
+		assert.NotContains(t, message, `\"`)
+	})
+
+	t.Run("logs a failed closing post separately from a failed removal", func(t *testing.T) {
+		api, p := setup(t, []ChannelSubscription{newSub("sub1______________________", "Bugs", channelID)})
+		emptyChannel(api)
+		api.On("CreatePost", mock.AnythingOfType("*model.Post")).Return(nil, &model.AppError{Message: "post failed"})
+		api.On("LogWarn", "Removed subscriptions from empty channel but failed to post the closing message",
+			mock.Anything, mock.Anything, mock.Anything, mock.Anything, mock.Anything, mock.Anything).Return()
+
+		p.cleanupSubscriptionsInEmptiedChannel(channelID)
+
+		api.AssertExpectations(t)
+		api.AssertNotCalled(t, "LogWarn", "Failed to remove subscriptions from empty channel",
+			mock.Anything, mock.Anything, mock.Anything, mock.Anything, mock.Anything, mock.Anything)
+	})
+
 	t.Run("keeps subscriptions while a human member remains", func(t *testing.T) {
 		api, p := setup(t, []ChannelSubscription{newSub("sub1______________________", "Bugs", channelID)})
 

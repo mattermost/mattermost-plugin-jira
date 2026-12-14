@@ -125,10 +125,7 @@ func (ww webhookWorker) process(msg *webhookMessage) (err error) {
 			} else if !hasMember {
 				ww.p.client.Log.Info("Skipping subscription post to channel with no members; removing its subscriptions",
 					"ChannelID", channelSubscribed.ChannelID, "InstanceID", string(msg.InstanceID))
-				if removeErr := ww.p.removeSubscriptionsForEmptyChannel(msg.InstanceID, channel.Id); removeErr != nil {
-					ww.p.client.Log.Warn("Failed to remove subscriptions from empty channel",
-						"ChannelID", channelSubscribed.ChannelID, "InstanceID", string(msg.InstanceID), "Error", removeErr.Error())
-				}
+				ww.p.removeSubscriptionsForEmptyChannel(msg.InstanceID, channel.Id)
 				continue
 			}
 		}

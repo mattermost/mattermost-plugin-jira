@@ -652,27 +652,32 @@ func (p *Plugin) channelHasActiveHumanMember(channelID string) (bool, error) {
 
 // removeSubscriptionsForEmptyChannel removes all subscriptions targeting channelID and
 // posts a closing message explaining why notifications have stopped.
-func (p *Plugin) removeSubscriptionsForEmptyChannel(instanceID types.ID, channelID string) error {
+func (p *Plugin) removeSubscriptionsForEmptyChannel(instanceID types.ID, channelID string) {
 	removed, err := p.removeSubscriptionsForChannel(instanceID, channelID)
 	if err != nil {
-		return err
+		p.client.Log.Warn("Failed to remove subscriptions from empty channel",
+			"channelID", channelID, "instanceID", string(instanceID), "error", err.Error())
+		return
 	}
 	if len(removed) == 0 {
-		return nil
+		return
 	}
 
 	names := make([]string, 0, len(removed))
 	for _, sub := range removed {
-		names = append(names, fmt.Sprintf("* %q", sub.Name))
+		names = append(names, fmt.Sprintf("* \"%s\"", sub.Name))
 	}
 	sort.Strings(names)
 
-	return p.client.Post.CreatePost(&model.Post{
+	if err := p.client.Post.CreatePost(&model.Post{
 		UserId:    p.getConfig().botUserID,
 		ChannelId: channelID,
 		Message: "The following Jira subscriptions were removed from this channel because it no longer has any members:\n" +
 			strings.Join(names, "\n"),
-	})
+	}); err != nil {
+		p.client.Log.Warn("Removed subscriptions from empty channel but failed to post the closing message",
+			"channelID", channelID, "instanceID", string(instanceID), "error", err.Error())
+	}
 }
 
 // cleanupSubscriptionsInEmptiedChannel removes subscriptions, across all instances, that
@@ -722,10 +727,7 @@ func (p *Plugin) cleanupSubscriptionsInEmptiedChannel(channelID string) {
 	}
 
 	for _, instanceID := range subscribedInstanceIDs {
-		if err := p.removeSubscriptionsForEmptyChannel(instanceID, channelID); err != nil {
-			p.client.Log.Warn("Failed to remove subscriptions from empty channel",
-				"channelID", channelID, "instanceID", string(instanceID), "error", err.Error())
-		}
+		p.removeSubscriptionsForEmptyChannel(instanceID, channelID)
 	}
 }
 
