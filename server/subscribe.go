@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"sort"
 	"strings"
+	"time"
 
 	jira "github.com/andygrunwald/go-jira"
 	"github.com/gorilla/mux"
@@ -46,6 +47,12 @@ const (
 	emptyChannelMemberScanLimit = 20
 	emptyChannelScanPageSize    = 100
 	emptyChannelMaxScanPages    = 10
+	closingPostAttempts         = 3
+)
+
+var (
+	closingPostRetryDelay = time.Second
+	errChannelNotEmpty    = errors.New("channel has an active member")
 )
 
 type FieldFilter struct {
@@ -561,6 +568,13 @@ func subscriptionIDsForChannel(subs *ChannelSubscriptions, channelID string) []s
 // removeSubscriptionsForChannel removes all subscriptions targeting channelID and returns
 // the ones it removed. Concurrent callers will not both report the same subscription.
 func (p *Plugin) removeSubscriptionsForChannel(instanceID types.ID, channelID string) ([]ChannelSubscription, error) {
+	return p.removeSubscriptionsForChannelIf(instanceID, channelID, nil)
+}
+
+// removeSubscriptionsForChannelIf is removeSubscriptionsForChannel with a check that can
+// abort the removal by returning an error. The check runs inside the compare-and-set, so
+// it runs again whenever the stored subscriptions change concurrently.
+func (p *Plugin) removeSubscriptionsForChannelIf(instanceID types.ID, channelID string, check func() error) ([]ChannelSubscription, error) {
 	subs, err := p.getSubscriptions(instanceID)
 	if err != nil {
 		return nil, err
@@ -579,7 +593,14 @@ func (p *Plugin) removeSubscriptionsForChannel(instanceID types.ID, channelID st
 			return nil, err
 		}
 
-		for _, subID := range subscriptionIDsForChannel(subs.Channel, channelID) {
+		subIDs := subscriptionIDsForChannel(subs.Channel, channelID)
+		if len(subIDs) > 0 && check != nil {
+			if err := check(); err != nil {
+				return nil, err
+			}
+		}
+
+		for _, subID := range subIDs {
 			if sub, ok := subs.Channel.ByID[subID]; ok {
 				subs.Channel.remove(&sub)
 				removed = append(removed, sub)
@@ -653,7 +674,21 @@ func (p *Plugin) channelHasActiveHumanMember(channelID string) (bool, error) {
 // removeSubscriptionsForEmptyChannel removes all subscriptions targeting channelID and
 // posts a closing message explaining why notifications have stopped.
 func (p *Plugin) removeSubscriptionsForEmptyChannel(instanceID types.ID, channelID string) {
-	removed, err := p.removeSubscriptionsForChannel(instanceID, channelID)
+	// Rechecked inside the compare-and-set: a subscription created after someone joins
+	// makes the removal retry, and the retry sees the new member.
+	removed, err := p.removeSubscriptionsForChannelIf(instanceID, channelID, func() error {
+		hasMember, err := p.channelHasActiveHumanMember(channelID)
+		if err != nil {
+			return errors.WithMessage(err, "failed to check channel members")
+		}
+		if hasMember {
+			return errChannelNotEmpty
+		}
+		return nil
+	})
+	if errors.Is(err, errChannelNotEmpty) {
+		return
+	}
 	if err != nil {
 		p.client.Log.Warn("Failed to remove subscriptions from empty channel",
 			"channelID", channelID, "instanceID", string(instanceID), "error", err.Error())
@@ -669,15 +704,24 @@ func (p *Plugin) removeSubscriptionsForEmptyChannel(instanceID types.ID, channel
 	}
 	sort.Strings(names)
 
-	if err := p.client.Post.CreatePost(&model.Post{
-		UserId:    p.getConfig().botUserID,
-		ChannelId: channelID,
-		Message: "The following Jira subscriptions were removed from this channel because it no longer has any members:\n" +
-			strings.Join(names, "\n"),
-	}); err != nil {
-		p.client.Log.Warn("Removed subscriptions from empty channel but failed to post the closing message",
-			"channelID", channelID, "instanceID", string(instanceID), "error", err.Error())
+	message := "The following Jira subscriptions were removed from this channel because it no longer has any members:\n" +
+		strings.Join(names, "\n")
+	for attempt := 1; ; attempt++ {
+		err = p.client.Post.CreatePost(&model.Post{
+			UserId:    p.getConfig().botUserID,
+			ChannelId: channelID,
+			Message:   message,
+		})
+		if err == nil {
+			return
+		}
+		if attempt == closingPostAttempts {
+			break
+		}
+		time.Sleep(time.Duration(attempt) * closingPostRetryDelay)
 	}
+	p.client.Log.Warn("Removed subscriptions from empty channel but failed to post the closing message",
+		"channelID", channelID, "instanceID", string(instanceID), "error", err.Error())
 }
 
 // cleanupSubscriptionsInEmptiedChannel removes subscriptions, across all instances, that

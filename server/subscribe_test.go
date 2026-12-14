@@ -2211,7 +2211,27 @@ func TestCleanupSubscriptionsInEmptiedChannel(t *testing.T) {
 		assert.NotContains(t, message, `\"`)
 	})
 
-	t.Run("logs a failed closing post separately from a failed removal", func(t *testing.T) {
+	noRetryDelay := func(t *testing.T) {
+		previous := closingPostRetryDelay
+		closingPostRetryDelay = 0
+		t.Cleanup(func() { closingPostRetryDelay = previous })
+	}
+
+	t.Run("retries a failed closing post", func(t *testing.T) {
+		noRetryDelay(t)
+		api, p := setup(t, []ChannelSubscription{newSub("sub1______________________", "Bugs", channelID)})
+		emptyChannel(api)
+		api.On("CreatePost", mock.AnythingOfType("*model.Post")).Return(nil, &model.AppError{Message: "post failed"}).Once()
+		api.On("CreatePost", mock.AnythingOfType("*model.Post")).Return(&model.Post{Id: "closingpost"}, nil).Once()
+
+		p.cleanupSubscriptionsInEmptiedChannel(channelID)
+
+		api.AssertNumberOfCalls(t, "CreatePost", 2)
+		api.AssertNotCalled(t, "LogWarn", mock.Anything, mock.Anything, mock.Anything, mock.Anything, mock.Anything, mock.Anything, mock.Anything)
+	})
+
+	t.Run("logs a closing post that keeps failing separately from a failed removal", func(t *testing.T) {
+		noRetryDelay(t)
 		api, p := setup(t, []ChannelSubscription{newSub("sub1______________________", "Bugs", channelID)})
 		emptyChannel(api)
 		api.On("CreatePost", mock.AnythingOfType("*model.Post")).Return(nil, &model.AppError{Message: "post failed"})
@@ -2220,9 +2240,25 @@ func TestCleanupSubscriptionsInEmptiedChannel(t *testing.T) {
 
 		p.cleanupSubscriptionsInEmptiedChannel(channelID)
 
+		api.AssertNumberOfCalls(t, "CreatePost", closingPostAttempts)
 		api.AssertExpectations(t)
 		api.AssertNotCalled(t, "LogWarn", "Failed to remove subscriptions from empty channel",
 			mock.Anything, mock.Anything, mock.Anything, mock.Anything, mock.Anything, mock.Anything)
+	})
+
+	t.Run("keeps subscriptions when a member joins and subscribes during the removal", func(t *testing.T) {
+		api, p := setup(t, []ChannelSubscription{newSub("sub1______________________", "Bugs", channelID)})
+		api.On("GetChannel", channelID).Return(&model.Channel{Id: channelID, Type: model.ChannelTypeOpen}, nil)
+		api.On("GetChannelStats", channelID).Return(&model.ChannelStats{ChannelId: channelID, MemberCount: 0}, nil).Twice()
+		api.On("KVSetWithOptions", testSubKey, mock.Anything, mock.AnythingOfType("model.PluginKVSetOptions")).Return(false, nil).Once()
+		api.On("GetChannelStats", channelID).Return(&model.ChannelStats{ChannelId: channelID, MemberCount: 1}, nil)
+		api.On("GetUsersInChannel", channelID, model.ChannelSortByUsername, 0, emptyChannelScanPageSize).
+			Return([]*model.User{{Id: "joineduser"}}, nil)
+
+		p.cleanupSubscriptionsInEmptiedChannel(channelID)
+
+		api.AssertNumberOfCalls(t, "KVSetWithOptions", 1)
+		api.AssertNotCalled(t, "CreatePost", mock.Anything)
 	})
 
 	t.Run("keeps subscriptions while a human member remains", func(t *testing.T) {
