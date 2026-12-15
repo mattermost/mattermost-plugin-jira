@@ -64,7 +64,7 @@ through that release's own flows, upgrades to `dist/e2e/`, and checks the data s
 export COMPOSE_FILE=docker-compose.yml:docker-compose.upgrade.yml MM_IMAGE=mattermost/mattermost-enterprise-edition:release-12.0
 docker compose up -d --wait
 make -C ../.. e2e-dist
-npm ci && npx playwright install chromium
+npm ci && npx playwright install --with-deps chromium   # --with-deps installs the system libraries on Linux
 E2E_UPGRADE_FROM=latest npm test   # or v5.0.0
 ```
 
