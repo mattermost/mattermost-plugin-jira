@@ -118,6 +118,7 @@ jobs:
     concurrency:
       group: jira-cloud-test-accounts
       cancel-in-progress: false
+      queue: max
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -146,6 +147,7 @@ jobs:
     concurrency:
       group: jira-cloud-test-accounts
       cancel-in-progress: false
+      queue: max
     env:
       CI: true
       MM_IMAGE: mattermost/mattermost-enterprise-edition:release-12.0
