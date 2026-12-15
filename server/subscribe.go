@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"sort"
 	"strings"
+	"time"
 
 	jira "github.com/andygrunwald/go-jira"
 	"github.com/gorilla/mux"
@@ -36,13 +37,22 @@ const (
 
 	MaxSubscriptionTemplateNameLength = 100
 
-	QueryParamProjectKey       = "project_key"
-	QueryParamChannelID        = "channel_id"
-	MaxSubscriptionNameLength  = 100
-	CommentVisibility          = "commentVisibility"
-	TeamFilter                 = "teamField"
-	CommentVisibilityGroupType = "group"
-	maxDMGMChannelMembers      = 200
+	QueryParamProjectKey        = "project_key"
+	QueryParamChannelID         = "channel_id"
+	MaxSubscriptionNameLength   = 100
+	CommentVisibility           = "commentVisibility"
+	TeamFilter                  = "teamField"
+	CommentVisibilityGroupType  = "group"
+	maxDMGMChannelMembers       = 200
+	emptyChannelMemberScanLimit = 20
+	emptyChannelScanPageSize    = 100
+	emptyChannelMaxScanPages    = 10
+	closingPostAttempts         = 3
+)
+
+var (
+	closingPostRetryDelay = time.Second
+	errChannelNotEmpty    = errors.New("channel has an active member")
 )
 
 type FieldFilter struct {
@@ -555,26 +565,45 @@ func subscriptionIDsForChannel(subs *ChannelSubscriptions, channelID string) []s
 	return subIDs
 }
 
-func (p *Plugin) removeSubscriptionsForChannel(instanceID types.ID, channelID string) error {
+// removeSubscriptionsForChannel removes all subscriptions targeting channelID and returns
+// the ones it removed. Concurrent callers will not both report the same subscription.
+func (p *Plugin) removeSubscriptionsForChannel(instanceID types.ID, channelID string) ([]ChannelSubscription, error) {
+	return p.removeSubscriptionsForChannelIf(instanceID, channelID, nil)
+}
+
+// removeSubscriptionsForChannelIf is removeSubscriptionsForChannel with a check that can
+// abort the removal by returning an error. The check runs inside the compare-and-set, so
+// it runs again whenever the stored subscriptions change concurrently.
+func (p *Plugin) removeSubscriptionsForChannelIf(instanceID types.ID, channelID string, check func() error) ([]ChannelSubscription, error) {
 	subs, err := p.getSubscriptions(instanceID)
 	if err != nil {
-		return err
+		return nil, err
 	}
 
 	if len(subscriptionIDsForChannel(subs.Channel, channelID)) == 0 {
-		return nil
+		return nil, nil
 	}
 
+	var removed []ChannelSubscription
 	subKey := keyWithInstanceID(instanceID, JiraSubscriptionsKey)
-	return p.client.KV.SetAtomicWithRetries(subKey, func(initialBytes []byte) (interface{}, error) {
+	err = p.client.KV.SetAtomicWithRetries(subKey, func(initialBytes []byte) (interface{}, error) {
+		removed = nil
 		subs, err := SubscriptionsFromJSON(initialBytes, instanceID)
 		if err != nil {
 			return nil, err
 		}
 
-		for _, subID := range subscriptionIDsForChannel(subs.Channel, channelID) {
+		subIDs := subscriptionIDsForChannel(subs.Channel, channelID)
+		if len(subIDs) > 0 && check != nil {
+			if err := check(); err != nil {
+				return nil, err
+			}
+		}
+
+		for _, subID := range subIDs {
 			if sub, ok := subs.Channel.ByID[subID]; ok {
 				subs.Channel.remove(&sub)
+				removed = append(removed, sub)
 			}
 		}
 
@@ -585,6 +614,165 @@ func (p *Plugin) removeSubscriptionsForChannel(instanceID types.ID, channelID st
 
 		return modifiedBytes, nil
 	})
+	if err != nil {
+		return nil, err
+	}
+
+	return removed, nil
+}
+
+// channelHasActiveHumanMember reports whether channelID has at least one active, non-bot
+// member. Channels with more than emptyChannelMemberScanLimit active members, or whose scan
+// exceeds emptyChannelMaxScanPages, are assumed to have one, keeping the check cheap on the
+// webhook delivery path and never removing subscriptions on an incomplete scan.
+func (p *Plugin) channelHasActiveHumanMember(channelID string) (bool, error) {
+	stats, err := p.client.Channel.GetChannelStats(channelID)
+	if err != nil {
+		return false, err
+	}
+	if stats.MemberCount == 0 {
+		return false, nil
+	}
+	if stats.MemberCount > emptyChannelMemberScanLimit {
+		return true, nil
+	}
+
+	// ListInChannel includes deactivated users and pages with live offsets, so members can
+	// shift between pages mid-scan. Only report empty when the distinct active bots seen
+	// account for every active member, both before and after the scan.
+	activeBotIDs := map[string]bool{}
+	for page := 0; page < emptyChannelMaxScanPages; page++ {
+		users, err := p.client.User.ListInChannel(channelID, model.ChannelSortByUsername, page, emptyChannelScanPageSize)
+		if err != nil {
+			return false, err
+		}
+		for _, user := range users {
+			if user.DeleteAt != 0 {
+				continue
+			}
+			if !user.IsBot {
+				return true, nil
+			}
+			activeBotIDs[user.Id] = true
+		}
+		if len(users) < emptyChannelScanPageSize {
+			break
+		}
+		if page == emptyChannelMaxScanPages-1 {
+			return true, nil
+		}
+	}
+
+	statsAfter, err := p.client.Channel.GetChannelStats(channelID)
+	if err != nil {
+		return false, err
+	}
+	activeBots := int64(len(activeBotIDs))
+	return activeBots != stats.MemberCount || statsAfter.MemberCount != stats.MemberCount, nil
+}
+
+// removeSubscriptionsForEmptyChannel removes all subscriptions targeting channelID and
+// posts a closing message explaining why notifications have stopped.
+func (p *Plugin) removeSubscriptionsForEmptyChannel(instanceID types.ID, channelID string) {
+	// Rechecked inside the compare-and-set: a subscription created after someone joins
+	// makes the removal retry, and the retry sees the new member.
+	removed, err := p.removeSubscriptionsForChannelIf(instanceID, channelID, func() error {
+		hasMember, err := p.channelHasActiveHumanMember(channelID)
+		if err != nil {
+			return errors.WithMessage(err, "failed to check channel members")
+		}
+		if hasMember {
+			return errChannelNotEmpty
+		}
+		return nil
+	})
+	if errors.Is(err, errChannelNotEmpty) {
+		return
+	}
+	if err != nil {
+		p.client.Log.Warn("Failed to remove subscriptions from empty channel",
+			"channelID", channelID, "instanceID", string(instanceID), "error", err.Error())
+		return
+	}
+	if len(removed) == 0 {
+		return
+	}
+
+	names := make([]string, 0, len(removed))
+	for _, sub := range removed {
+		names = append(names, fmt.Sprintf("* \"%s\"", sub.Name))
+	}
+	sort.Strings(names)
+
+	message := "The following Jira subscriptions were removed from this channel because it no longer has any members:\n" +
+		strings.Join(names, "\n")
+	for attempt := 1; ; attempt++ {
+		err = p.client.Post.CreatePost(&model.Post{
+			UserId:    p.getConfig().botUserID,
+			ChannelId: channelID,
+			Message:   message,
+		})
+		if err == nil {
+			return
+		}
+		if attempt == closingPostAttempts {
+			break
+		}
+		time.Sleep(time.Duration(attempt) * closingPostRetryDelay)
+	}
+	p.client.Log.Warn("Removed subscriptions from empty channel but failed to post the closing message",
+		"channelID", channelID, "instanceID", string(instanceID), "error", err.Error())
+}
+
+// cleanupSubscriptionsInEmptiedChannel removes subscriptions, across all instances, that
+// target channelID once it has no active human members left.
+func (p *Plugin) cleanupSubscriptionsInEmptiedChannel(channelID string) {
+	instances, err := p.instanceStore.LoadInstances()
+	if err != nil {
+		p.client.Log.Warn("Failed to load instances for empty channel subscription cleanup",
+			"channelID", channelID, "error", err.Error())
+		return
+	}
+
+	var subscribedInstanceIDs []types.ID
+	for _, instanceID := range instances.IDs() {
+		subs, err := p.getSubscriptions(instanceID)
+		if err != nil {
+			p.client.Log.Warn("Failed to load subscriptions for empty channel subscription cleanup",
+				"channelID", channelID, "instanceID", string(instanceID), "error", err.Error())
+			continue
+		}
+		if len(subscriptionIDsForChannel(subs.Channel, channelID)) > 0 {
+			subscribedInstanceIDs = append(subscribedInstanceIDs, instanceID)
+		}
+	}
+	if len(subscribedInstanceIDs) == 0 {
+		return
+	}
+
+	channel, err := p.client.Channel.Get(channelID)
+	if err != nil {
+		p.client.Log.Warn("Failed to get channel for empty channel subscription cleanup",
+			"channelID", channelID, "error", err.Error())
+		return
+	}
+	if isDirectOrGroupChannel(channel) || channel.DeleteAt > 0 {
+		return
+	}
+
+	hasMember, err := p.channelHasActiveHumanMember(channelID)
+	if err != nil {
+		p.client.Log.Warn("Failed to check channel members for empty channel subscription cleanup",
+			"channelID", channelID, "error", err.Error())
+		return
+	}
+	if hasMember {
+		return
+	}
+
+	for _, instanceID := range subscribedInstanceIDs {
+		p.removeSubscriptionsForEmptyChannel(instanceID, channelID)
+	}
 }
 
 // cleanupDMSubscriptionsOnDisconnect removes channel subscriptions targeting any DM or
@@ -636,7 +824,7 @@ func (p *Plugin) cleanupDMSubscriptionsOnDisconnect(instanceID types.ID, matterm
 			continue
 		}
 
-		if err := p.removeSubscriptionsForChannel(instanceID, channelID); err != nil {
+		if _, err := p.removeSubscriptionsForChannel(instanceID, channelID); err != nil {
 			p.client.Log.Warn("Failed to clean up DM/GM subscriptions on disconnect",
 				"mattermostUserID", mattermostUserID,
 				"channelID", channelID,
