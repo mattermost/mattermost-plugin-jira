@@ -13,6 +13,7 @@ export type AllowedValue = {
     id: string;
     value?: string;
     name?: string;
+    children?: AllowedValue[];
 };
 
 export type FieldSchema = {
