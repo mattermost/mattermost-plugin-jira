@@ -59,6 +59,9 @@ export type UpgradeState = {
         /** Assignee changes for tasks of one Atlassian team: needs team_field_keys. */
         teamSubscriptionId: string;
 
+        /** The same assignee changes without the team filter, in a channel of its own. */
+        allAssignees: {channel: SeededChannel; subscriptionId: string};
+
         /** New comments on bugs: their webhooks are expanded with the Admin API Token. */
         commentSubscriptionId: string;
         templateId: string;

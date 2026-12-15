@@ -25,7 +25,7 @@ const webhookSecret = () => String(storedPluginSettings().secret);
  * @objective Verify the channel subscriptions and the subscription template the base release stored are still listed with their filters
  *
  * @precondition
- * The upgrade-seed project created a Data Center subscription, two Cloud subscriptions and a Cloud template on the base release
+ * The upgrade-seed project created a Data Center subscription, three Cloud subscriptions in two channels and a Cloud template on the base release
  */
 test('keeps the subscriptions and template', {tag: '@upgrade'}, async ({upgrade}) => {
     const {state, dcClient, cloudClient} = upgrade;
@@ -39,6 +39,8 @@ test('keeps the subscriptions and template', {tag: '@upgrade'}, async ({upgrade}
     expect(cloudSubscriptions.map((s) => s.id).sort()).toEqual([state.cloud.teamSubscriptionId, state.cloud.commentSubscriptionId].sort());
     const team = cloudSubscriptions.find((s) => s.id === state.cloud.teamSubscriptionId);
     expect(team?.filters.fields).toEqual([expect.objectContaining({key: 'teamField'})]);
+    const allAssignees = await channelSubscriptions(cloudClient, state.cloud.instanceId, state.cloud.allAssignees.channel.id);
+    expect(allAssignees.map((s) => s.id)).toEqual([state.cloud.allAssignees.subscriptionId]);
 
     // * Verify the Cloud template
     const templates = await subscriptionTemplates(cloudClient, state.cloud.instanceId, state.cloud.channel.id);
@@ -77,10 +79,15 @@ test('filters Cloud events by team with the stored team field keys', {tag: '@upg
     await sendWebhook(state.cloud.instanceId, webhookSecret(), otherTeam);
     await sendWebhook(state.cloud.instanceId, webhookSecret(), await teamAssigneeWebhook('verify-team-assignee'));
 
-    // * Verify only the subscribed team's change is posted, watching long enough for the other event to be processed
-    //   by a concurrent webhook worker
+    // * Verify the subscribed team's change is posted
     await expectOnePost(cloudClient, state.cloud.channel.id, 'verify-team-assignee');
-    await expectNoPostFor(cloudClient, state.cloud.channel.id, 'verify-other-team');
+
+    // # Wait for the other team's change in the channel subscribed without a team filter. The worker decides all
+    //   matching channels before it posts to any, so by now the team filter has been evaluated for that event
+    await expectOnePost(cloudClient, state.cloud.allAssignees.channel.id, 'verify-other-team');
+
+    // * Verify the team-filtered channel doesn't get it, including from the rest of that worker's posting loop
+    await expectNoPostFor(cloudClient, state.cloud.channel.id, 'verify-other-team', 2000);
 
     // * Verify the team field keys are stored
     expect(readKVJSON(instanceKey(state.cloud.instanceId, 'team_field_keys'))).toEqual([fakeTeamField.id]);

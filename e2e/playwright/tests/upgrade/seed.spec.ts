@@ -113,6 +113,7 @@ test('seeds Jira data through the base release', {tag: '@upgrade'}, async ({pw})
     const cloud = await makeUser('jiracloud');
     const dcChannel = await makeChannel('jira-dc', dc.user.id);
     const cloudChannel = await makeChannel('jira-cloud', cloud.user.id);
+    const cloudAllChannel = await makeChannel('jira-cloud-all', cloud.user.id);
 
     // # Install a Jira Data Center instance and a Jira Cloud OAuth 2.0 instance, the latter through the admin wizard
     await installServerInstance(adminClient, townSquare.id, team.id);
@@ -151,6 +152,15 @@ test('seeds Jira data through the base release', {tag: '@upgrade'}, async ({pw})
         name: 'Upgrade team assignees',
         filters: {events: ['event_updated_assignee'], projects: [fakeProject.key], issue_types: [taskType], fields: [teamFilter]},
     });
+
+    // # Subscribe a second Cloud channel to the same assignee changes without the team filter. The plugin decides every
+    //   matching channel for an event before posting to any, so a post here shows an event's team filter was evaluated
+    const allAssigneesSubscription = await createSubscription(cloud.client, {
+        channel_id: cloudAllChannel.id,
+        instance_id: fakeCloudSite.siteURL,
+        name: 'Upgrade all assignees',
+        filters: {events: ['event_updated_assignee'], projects: [fakeProject.key], issue_types: [taskType], fields: []},
+    });
     const commentSubscription = await createSubscription(cloud.client, {
         channel_id: cloudChannel.id,
         instance_id: fakeCloudSite.siteURL,
@@ -178,6 +188,7 @@ test('seeds Jira data through the base release', {tag: '@upgrade'}, async ({pw})
     const legacyConfigKeys = Object.keys(stored).some((key) => key !== key.toLowerCase());
     await expectOnePost(dc.client, dcChannel.id, 'seed-dc-assignee');
     await expectOnePost(cloud.client, cloudChannel.id, 'seed-team-assignee');
+    await expectOnePost(cloud.client, cloudAllChannel.id, 'seed-team-assignee');
     const seedComment = legacyConfigKeys ? undefined : await expectOnePost(cloud.client, cloudChannel.id, 'seed-comment');
 
     // * Verify the base release stored the shapes the verify specs depend on
@@ -238,6 +249,7 @@ test('seeds Jira data through the base release', {tag: '@upgrade'}, async ({pw})
             user: {id: cloud.user.id, username: cloud.user.username, password: cloud.user.password},
             channel: {id: cloudChannel.id, name: cloudChannel.name},
             teamSubscriptionId: teamSubscription.id,
+            allAssignees: {channel: {id: cloudAllChannel.id, name: cloudAllChannel.name}, subscriptionId: allAssigneesSubscription.id},
             commentSubscriptionId: commentSubscription.id,
             templateId: template.id,
         },
