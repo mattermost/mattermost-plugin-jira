@@ -96,7 +96,7 @@ jobs:
 
   contract-drift:
     name: fake-jira contract drift
-    if: github.event_name == 'schedule'
+    if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
@@ -112,7 +112,7 @@ jobs:
 
   real-cloud-parity:
     name: fake-jira parity with real Jira Cloud
-    if: github.event_name == 'schedule' && vars.JIRA_REAL_CLOUD_ENABLED == 'true'
+    if: (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') && vars.JIRA_REAL_CLOUD_ENABLED == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 10
     concurrency:
@@ -140,7 +140,7 @@ jobs:
   # No report or logs are uploaded: they can contain real tokens and Atlassian cookies.
   real-jira:
     name: playwright (real Jira Cloud)
-    if: github.event_name == 'schedule' && vars.JIRA_REAL_E2E_ENABLED == 'true'
+    if: (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') && vars.JIRA_REAL_E2E_ENABLED == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 20
     concurrency:
