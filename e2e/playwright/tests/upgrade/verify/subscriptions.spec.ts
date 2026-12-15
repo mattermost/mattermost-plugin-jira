@@ -6,10 +6,10 @@ import {instanceKey, readKVJSON} from '../../../support/kv';
 import {expect, test} from '../../../support/upgrade_fixture';
 import {storedPluginSettings} from '../../../support/upgrade';
 import {
-    channelPosts,
     channelSubscriptions,
     commentWebhook,
     dcAssigneeWebhook,
+    expectNoPostFor,
     expectOnePost,
     postText,
     sendWebhook,
@@ -77,10 +77,10 @@ test('filters Cloud events by team with the stored team field keys', {tag: '@upg
     await sendWebhook(state.cloud.instanceId, webhookSecret(), otherTeam);
     await sendWebhook(state.cloud.instanceId, webhookSecret(), await teamAssigneeWebhook('verify-team-assignee'));
 
-    // * Verify only the subscribed team's change is posted
+    // * Verify only the subscribed team's change is posted, watching long enough for the other event to be processed
+    //   by a concurrent webhook worker
     await expectOnePost(cloudClient, state.cloud.channel.id, 'verify-team-assignee');
-    const posts = await channelPosts(cloudClient, state.cloud.channel.id);
-    expect(posts.filter((p) => postText(p).includes('verify-other-team'))).toEqual([]);
+    await expectNoPostFor(cloudClient, state.cloud.channel.id, 'verify-other-team');
 
     // * Verify the team field keys are stored
     expect(readKVJSON(instanceKey(state.cloud.instanceId, 'team_field_keys'))).toEqual([fakeTeamField.id]);

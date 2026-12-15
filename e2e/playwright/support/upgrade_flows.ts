@@ -118,6 +118,20 @@ export async function expectOnePost(client: Client4, channelId: string, marker: 
 }
 
 /**
+ * Asserts no post containing marker appears in the channel for settleMs. The plugin's webhook workers report no
+ * completion per event, so a filtered-out event can only be shown absent by watching long enough for it to have been
+ * processed; call this after a post from an event sent with it has appeared.
+ */
+export async function expectNoPostFor(client: Client4, channelId: string, marker: string, settleMs = 5000) {
+    const deadline = Date.now() + settleMs;
+    do {
+        const posts = await channelPosts(client, channelId);
+        expect(posts.filter((p) => postText(p).includes(marker)), `no post containing "${marker}"`).toEqual([]);
+        await new Promise((resolve) => setTimeout(resolve, 500));
+    } while (Date.now() < deadline);
+}
+
+/**
  * Released bundles send the browser to https://auth.atlassian.com/authorize (compiled in), which Chromium would load
  * from the real Atlassian. Playwright doesn't route redirect hops, so the plugin's own redirect (the connect request,
  * on Mattermost's origin) is answered with the same redirect pointed at fake-jira's /authorize, which sends the browser

@@ -8,7 +8,7 @@ import {fakeCloudSite, fakeJiraURL, pluginId} from '../../support/constants';
 import {fakeJira} from '../../support/fake_jira';
 import {expect, test} from '../../support/fixture';
 import {installCloudInstance, installServerInstance} from '../../support/jira';
-import {deleteAllKV, hashKey, instanceKey, readKV} from '../../support/kv';
+import {deleteAllKV, hashKey, instanceKey, readKV, readKVJSON} from '../../support/kv';
 import {configureServerForTests, findPluginBundle, patchPluginSettings} from '../../support/plugin';
 import {
     bundleManifest,
@@ -199,6 +199,11 @@ test('seeds Jira data through the base release', {tag: '@upgrade'}, async ({pw})
         ...(readKV(teamFieldKeysKey) === undefined && legacyConfigKeys ? [] : [teamFieldKeysKey]),
         ...(seedComment ? [commentRootKey] : []),
     ];
+
+    // # Wait for the comment thread root: the plugin creates the post before it stores the root
+    if (seedComment) {
+        await expect.poll(() => readKVJSON(commentRootKey), {message: `KV ${commentRootKey}`}).toBe(seedComment.id);
+    }
     const kv: Record<string, string> = {};
     for (const key of kvKeys) {
         const value = readKV(key);
