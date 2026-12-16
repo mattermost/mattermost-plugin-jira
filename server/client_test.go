@@ -5,9 +5,12 @@ package main
 
 import (
 	"net/http"
+	"net/url"
 	"testing"
 
+	jira "github.com/andygrunwald/go-jira"
 	"github.com/stretchr/testify/require"
+	"github.com/trivago/tgo/tcontainer"
 )
 
 func TestEndpointNameFromRequest(t *testing.T) {
@@ -38,6 +41,37 @@ func TestEndpointNameFromRequest(t *testing.T) {
 
 			name := endpointNameFromRequest(r)
 			require.Equal(t, tt.expected, name)
+		})
+	}
+}
+
+func TestMakeCreateIssueURLCascadingSelect(t *testing.T) {
+	project := &jira.Project{ID: "10000"}
+
+	for name, tc := range map[string]struct {
+		value         map[string]interface{}
+		expectedChild []string
+	}{
+		"parent and child": {
+			value:         map[string]interface{}{"id": "100", "child": map[string]interface{}{"id": "102"}},
+			expectedChild: []string{"102"},
+		},
+		"parent only": {
+			value: map[string]interface{}{"id": "100"},
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			issue := &jira.Issue{Fields: &jira.IssueFields{
+				Type:     jira.IssueType{ID: "10001"},
+				Unknowns: tcontainer.MarshalMap{"customfield_10074": tc.value},
+			}}
+
+			createURL, err := url.Parse(MakeCreateIssueURL(testInstance1, project, issue))
+			require.NoError(t, err)
+
+			q := createURL.Query()
+			require.Equal(t, []string{"100"}, q["customfield_10074"])
+			require.Equal(t, tc.expectedChild, q["customfield_10074:1"])
 		})
 	}
 }

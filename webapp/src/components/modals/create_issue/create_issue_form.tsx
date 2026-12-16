@@ -17,6 +17,7 @@ import {
     APIResponse,
     CreateIssueFields,
     CreateIssueRequest,
+    Instance,
     IssueMetadata,
     JiraField,
     SavedFieldValues,
@@ -39,6 +40,7 @@ type Props = {
     currentTeam: Team;
     post?: Post;
     visible: boolean;
+    installedInstances?: Instance[];
     fetchJiraIssueMetadataForProjects: (projectKeys: string[], instanceID: string) => Promise<APIResponse<IssueMetadata>>;
 };
 
@@ -282,6 +284,7 @@ export default class CreateIssueForm extends React.PureComponent<Props, State> {
                         this.state.issueType,
                     )}
                     instanceID={this.state.instanceID as string}
+                    instanceType={this.props.installedInstances?.find((instance) => instance.instance_id === this.state.instanceID)?.type}
                     issueMetadata={this.state.jiraIssueMetadata as IssueMetadata}
                     onChange={this.handleFieldChange}
                     values={this.state.fields}

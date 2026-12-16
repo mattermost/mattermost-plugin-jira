@@ -10,6 +10,8 @@ import {
 } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 
+import {InstanceType} from 'types/model';
+
 import JiraField, {isFieldSupported} from './jira_field';
 
 // The selector is connected to redux and fetches on mount, so it is replaced
@@ -194,14 +196,20 @@ describe('components/JiraField cascading select field', () => {
         expect(screen.queryByRole('combobox', {name: childName})).not.toBeInTheDocument();
     });
 
-    test('should block validation when a required field has a parent but no child', () => {
-        const {validate} = renderField({value: {id: '100'}});
+    test('should block a required field with a parent but no child on Jira Server', () => {
+        const {validate} = renderField({value: {id: '100'}, instanceType: InstanceType.SERVER});
 
         expect(validate()).toBe(false);
     });
 
-    test('should pass validation when a required field has both parent and child', () => {
-        const {validate} = renderField({value: {id: '100', child: {id: '101'}}});
+    test('should pass a required field with both parent and child on Jira Server', () => {
+        const {validate} = renderField({value: {id: '100', child: {id: '101'}}, instanceType: InstanceType.SERVER});
+
+        expect(validate()).toBe(true);
+    });
+
+    test('should pass a required field with only a parent on Jira Cloud', () => {
+        const {validate} = renderField({value: {id: '100'}, instanceType: InstanceType.CLOUD});
 
         expect(validate()).toBe(true);
     });

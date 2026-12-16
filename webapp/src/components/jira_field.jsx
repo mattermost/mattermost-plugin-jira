@@ -10,7 +10,7 @@ import SelectSetting from 'components/select_setting';
 import Input from 'components/input';
 import {isTeamField} from 'utils/jira_issue_metadata';
 
-import {JiraFieldCustomTypeEnums} from 'types/model';
+import {InstanceType, JiraFieldCustomTypeEnums} from 'types/model';
 
 import JiraEpicSelector from './data_selectors/jira_epic_selector';
 import JiraAutoCompleteSelector from './data_selectors/jira_autocomplete_selector';
@@ -22,6 +22,7 @@ export default class JiraField extends React.Component {
     static propTypes = {
         id: PropTypes.string.isRequired,
         instanceID: PropTypes.string.isRequired,
+        instanceType: PropTypes.string,
         field: PropTypes.object.isRequired,
         projectKey: PropTypes.string.isRequired,
         issueMetadata: PropTypes.object.isRequired,
@@ -309,6 +310,7 @@ export default class JiraField extends React.Component {
                         key={parentID}
                         name={`${id}-child`}
                         label={`${field.name} (child)`}
+                        required={selectProps.required && this.props.instanceType === InstanceType.SERVER}
                         options={childOptions}
                         onChange={onChildChange}
                         isMulti={false}
