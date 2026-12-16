@@ -9,8 +9,10 @@
       "PUT /rest/api/2/issue/{issueIdOrKey}/assignee",
       "POST /rest/api/2/issue/{issueIdOrKey}/comment",
       "GET /rest/api/2/issue/{issueIdOrKey}/transitions",
+      "GET /rest/api/2/issue/{issueIdOrKey}/watchers",
       "POST /rest/api/2/issue/{issueIdOrKey}/transitions",
       "GET /rest/api/2/project/{projectIdOrKey}",
+      "GET /rest/api/2/field",
       "GET /rest/api/2/search/jql",
       "GET /rest/api/2/user/assignable/search"
     ]

@@ -15,10 +15,13 @@ import {
     CreateIssueFields,
     createMeta,
     defaultState,
+    fakeAdminAPIToken,
     FakeJiraState,
+    fieldList,
     issueByKey,
     issueComment,
     issueTransitions,
+    issueWatchers,
     JournalEntry,
     projectByKey,
     projectSearch,
@@ -176,7 +179,9 @@ const routes: Record<string, Handler> = {
         }
         res.writeHead(204).end();
     })),
+    'GET /rest/api/2/issue/{issueIdOrKey}/watchers': authorized(withIssue(({res, state}, issue) => sendJSON(res, 200, issueWatchers(state.cloud, issue.id)))),
     'PUT /rest/api/2/issue/{issueIdOrKey}/assignee': authorized(withIssue(({res}) => res.writeHead(204).end())),
+    'GET /rest/api/2/field': authorized(({res}) => sendJSON(res, 200, fieldList())),
     'GET /rest/api/2/user/assignable/search': authorized(({res, url, state}) => {
         sendJSON(res, 200, assignableUsers(state.cloud, url.searchParams.get('query') ?? ''));
     }),
@@ -228,6 +233,13 @@ const controlRoutes: Record<string, Handler> = {
     'GET /__control/requests': ({res, state}) => sendJSON(res, 200, state.journal),
     'GET /__control/contract-violations': ({res, state}) => sendJSON(res, 200, state.contractViolations),
     'POST /__control/tokens': ({res, state}) => sendJSON(res, 200, issueOAuth2Token(state)),
+    'POST /__control/config': ({res, body, state}) => {
+        const {accessTokenTtlSeconds} = JSON.parse(body) as {accessTokenTtlSeconds?: number};
+        if (accessTokenTtlSeconds !== undefined) {
+            state.accessTokenTtlSeconds = accessTokenTtlSeconds;
+        }
+        sendJSON(res, 200, {accessTokenTtlSeconds: state.accessTokenTtlSeconds});
+    },
     'POST /__control/fault': ({res, body, state}) => {
         const {method, path, status} = JSON.parse(body) as {method: string; path: string; status: number};
         state.faults.set(`${method.toUpperCase()} ${path}`, status);
@@ -333,7 +345,7 @@ function issueOAuth2Token(state: FakeJiraState) {
     return {
         access_token: issueAccessToken(state),
         refresh_token: refreshToken,
-        expires_in: 3600,
+        expires_in: state.accessTokenTtlSeconds,
         token_type: 'Bearer',
         scope: 'read:jira-user read:jira-work write:jira-work offline_access',
     };
@@ -341,8 +353,17 @@ function issueOAuth2Token(state: FakeJiraState) {
 
 function isAuthorized(req: IncomingMessage, state: FakeJiraState) {
     const header = req.headers.authorization ?? '';
+    if (header.startsWith('Basic ')) {
+        return isAdminAPIToken(header);
+    }
     const token = header.startsWith('Bearer ') ? header.slice('Bearer '.length) : parseOAuthHeader(header).oauth_token;
-    return Boolean(token && state.accessTokens.has(token));
+    return Boolean(token && (state.accessTokens.has(token) || token === fakeAdminAPIToken.token));
+}
+
+// Jira Cloud API tokens are only accepted as the password of Basic auth with the account's email.
+function isAdminAPIToken(basicHeader: string) {
+    const [email, ...rest] = Buffer.from(basicHeader.slice('Basic '.length), 'base64').toString().split(':');
+    return email === fakeAdminAPIToken.email && rest.join(':') === fakeAdminAPIToken.token;
 }
 
 // golang.org/x/oauth2 auto-detects the auth style: Basic auth header first, then form fields.
@@ -377,7 +398,18 @@ function toJournalEntry(req: IncomingMessage, url: URL, body: string): JournalEn
     } catch {
         // non-JSON bodies are journaled as raw text
     }
-    return {method: req.method ?? '', path: url.pathname, query: Object.fromEntries(url.searchParams), body: parsed};
+    return {method: req.method ?? '', path: url.pathname, query: Object.fromEntries(url.searchParams), body: parsed, auth: authScheme(req)};
+}
+
+function authScheme(req: IncomingMessage) {
+    const header = req.headers.authorization ?? '';
+    if (header.startsWith('Basic ')) {
+        return `basic ${Buffer.from(header.slice('Basic '.length), 'base64').toString().split(':')[0]}`;
+    }
+    if (header.startsWith('Bearer ')) {
+        return 'bearer';
+    }
+    return header.startsWith('OAuth ') ? 'oauth1' : 'none';
 }
 
 function readBody(req: IncomingMessage): Promise<string> {

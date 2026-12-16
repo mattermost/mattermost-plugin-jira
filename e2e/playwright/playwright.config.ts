@@ -7,9 +7,11 @@ import {defineConfig, devices} from '@playwright/test';
 
 import {fakeCloudSiteHost, fakeJiraHost, mattermostURL} from './support/constants';
 import type {FailureScreenshotOptions} from './support/fixture';
+import {upgradeFrom} from './support/upgrade';
 
 const isCI = Boolean(process.env.CI);
 const visualBrowser = process.env.PW_VISUAL_BROWSER_WS;
+const chrome = {...devices['Desktop Chrome'], viewport: {width: 1280, height: 1024}};
 
 export default defineConfig<FailureScreenshotOptions>({
     testDir: './tests',
@@ -38,7 +40,15 @@ export default defineConfig<FailureScreenshotOptions>({
         },
         connectOptions: visualBrowser ? {wsEndpoint: visualBrowser} : undefined,
     },
-    projects: [
+    projects: upgradeFrom() ? [
+        // Upgrade run (README, "Upgrade tests"): install the base release and seed data through it, upload this build
+        // over it, then verify the seeded data. Each project depends on the one before; upgrade-cleanup is the seed's
+        // teardown, so it runs after the others even when one fails. No retries: a retried seed would seed twice.
+        {name: 'upgrade-seed', testMatch: /upgrade\/seed\.spec\.ts/, retries: 0, use: chrome, teardown: 'upgrade-cleanup'},
+        {name: 'upgrade-apply', testMatch: /upgrade\/apply\.spec\.ts/, retries: 0, use: chrome, dependencies: ['upgrade-seed']},
+        {name: 'upgrade-verify', testMatch: /upgrade\/verify\/.*\.spec\.ts/, retries: 0, use: chrome, dependencies: ['upgrade-apply']},
+        {name: 'upgrade-cleanup', testMatch: /upgrade\/cleanup\.teardown\.ts/, retries: 0, use: chrome},
+    ] : [
         {
             name: 'setup',
             testMatch: /setup\/.*\.setup\.ts/,
@@ -46,9 +56,9 @@ export default defineConfig<FailureScreenshotOptions>({
         },
         {
             name: 'chrome',
-            testIgnore: /setup\//,
+            testIgnore: [/setup\//, /upgrade\//],
             dependencies: ['setup'],
-            use: {...devices['Desktop Chrome'], viewport: {width: 1280, height: 1024}},
+            use: chrome,
         },
     ],
 });

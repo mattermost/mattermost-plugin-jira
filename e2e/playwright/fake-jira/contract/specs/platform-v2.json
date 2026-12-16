@@ -406,6 +406,29 @@
         }
       }
     },
+    "/rest/api/2/issue/{issueIdOrKey}/watchers": {
+      "get": {
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "example": "{\"isWatching\":false,\"self\":\"https://your-domain.atlassian.net/rest/api/2/issue/EX-1/watchers\",\"watchCount\":1,\"watchers\":[{\"accountId\":\"5b10a2844c20165700ede21g\",\"active\":false,\"displayName\":\"Mia Krystof\",\"self\":\"https://your-domain.atlassian.net/rest/api/2/user?accountId=5b10a2844c20165700ede21g\"}]}",
+                "schema": {
+                  "$ref": "#/components/schemas/Watchers"
+                }
+              }
+            },
+            "description": "Returned if the request is successful"
+          },
+          "401": {
+            "description": "Returned if the authentication credentials are incorrect or missing."
+          },
+          "404": {
+            "description": "Returned if the issue is not found or the user does not have permission to view it."
+          }
+        }
+      }
+    },
     "/rest/api/2/project/{projectIdOrKey}": {
       "get": {
         "responses": {
@@ -425,6 +448,29 @@
           },
           "404": {
             "description": "Returned if the project is not found or the user does not have permission to view it."
+          }
+        }
+      }
+    },
+    "/rest/api/2/field": {
+      "get": {
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "example": "[{\"clauseNames\":[\"description\"],\"custom\":false,\"id\":\"description\",\"name\":\"Description\",\"navigable\":true,\"orderable\":true,\"schema\":{\"system\":\"description\",\"type\":\"string\"},\"searchable\":true},{\"clauseNames\":[\"summary\"],\"custom\":false,\"id\":\"summary\",\"key\":\"summary\",\"name\":\"Summary\",\"navigable\":true,\"orderable\":true,\"schema\":{\"system\":\"summary\",\"type\":\"string\"},\"searchable\":true}]",
+                "schema": {
+                  "items": {
+                    "$ref": "#/components/schemas/FieldDetails"
+                  },
+                  "type": "array"
+                }
+              }
+            },
+            "description": "Returned if the request is successful."
+          },
+          "401": {
+            "description": "Returned if the authentication credentials are incorrect or missing."
           }
         }
       }
@@ -837,6 +883,68 @@
           }
         },
         "type": "object"
+      },
+      "FieldDetails": {
+        "additionalProperties": false,
+        "description": "Details about a field.",
+        "properties": {
+          "clauseNames": {
+            "description": "The names that can be used to reference the field in an advanced search. For more information, see [Advanced searching - fields reference](https://confluence.atlassian.com/x/gwORLQ).",
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "uniqueItems": true
+          },
+          "custom": {
+            "description": "Whether the field is a custom field.",
+            "type": "boolean"
+          },
+          "id": {
+            "description": "The ID of the field.",
+            "type": "string"
+          },
+          "key": {
+            "description": "The key of the field.",
+            "type": "string"
+          },
+          "name": {
+            "description": "The name of the field.",
+            "type": "string"
+          },
+          "navigable": {
+            "description": "Whether the field can be used as a column on the issue navigator.",
+            "type": "boolean"
+          },
+          "orderable": {
+            "description": "Whether the content of the field can be used to order lists.",
+            "type": "boolean"
+          },
+          "schema": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/JsonTypeBean"
+              }
+            ],
+            "description": "The data schema for the field."
+          },
+          "scope": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/Scope"
+              }
+            ],
+            "description": "The scope of the field."
+          },
+          "searchable": {
+            "description": "Whether the content of the field can be searched.",
+            "type": "boolean"
+          }
+        },
+        "type": "object",
+        "xml": {
+          "name": "field"
+        }
       },
       "FieldMetadata": {
         "additionalProperties": false,
@@ -3060,6 +3168,40 @@
           }
         },
         "type": "object"
+      },
+      "Watchers": {
+        "additionalProperties": false,
+        "description": "The details of watchers on an issue.",
+        "properties": {
+          "isWatching": {
+            "description": "Whether the calling user is watching this issue.",
+            "readOnly": true,
+            "type": "boolean"
+          },
+          "self": {
+            "description": "The URL of these issue watcher details.",
+            "readOnly": true,
+            "type": "string"
+          },
+          "watchCount": {
+            "description": "The number of users watching this issue.",
+            "format": "int32",
+            "readOnly": true,
+            "type": "integer"
+          },
+          "watchers": {
+            "description": "Details of the users watching this issue.",
+            "items": {
+              "$ref": "#/components/schemas/UserDetails"
+            },
+            "readOnly": true,
+            "type": "array"
+          }
+        },
+        "type": "object",
+        "xml": {
+          "name": "watchers"
+        }
       }
     }
   }

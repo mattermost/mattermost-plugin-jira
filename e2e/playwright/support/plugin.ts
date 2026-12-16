@@ -41,18 +41,23 @@ export async function installPlugin(adminClient: Client4, kind: BundleKind, plug
 }
 
 async function configureServer(adminClient: Client4, pluginSettings: Record<string, unknown>) {
-    await adminClient.patchConfig({
-        ServiceSettings: {EnableTutorial: false, EnableOnboardingFlow: false},
-
-        // playwright-lib's random users use a short password that only passes these relaxed rules.
-        PasswordSettings: {MinimumLength: 5, Lowercase: false, Number: false, Uppercase: false, Symbol: false},
-    });
+    await configureServerForTests(adminClient);
     await patchPluginSettings(adminClient, {
         enablejiraui: true,
         enableautocomplete: true,
         secret: webhookSecret,
         encryptionkey: encryptionKey,
         ...pluginSettings,
+    });
+}
+
+// Server settings the suite needs, apart from the plugin's.
+export async function configureServerForTests(adminClient: Client4) {
+    await adminClient.patchConfig({
+        ServiceSettings: {EnableTutorial: false, EnableOnboardingFlow: false},
+
+        // playwright-lib's random users use a short password that only passes these relaxed rules.
+        PasswordSettings: {MinimumLength: 5, Lowercase: false, Number: false, Uppercase: false, Symbol: false},
     });
 }
 
