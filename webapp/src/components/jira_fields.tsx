@@ -4,13 +4,19 @@
 import React from 'react';
 import PropTypes from 'prop-types';
 
-import {CreateIssueFields, IssueMetadata, JiraField} from 'types/model';
+import {
+    CreateIssueFields,
+    InstanceType,
+    IssueMetadata,
+    JiraField,
+} from 'types/model';
 
 import JiraFieldComponent, {isFieldSupported} from './jira_field';
 
 type Props = {
     fields: {[key: string]: JiraField};
     instanceID: string;
+    instanceType?: InstanceType;
     onChange: (key: string, value: JiraField) => void;
     issueMetadata: IssueMetadata | null;
     values: CreateIssueFields;
@@ -26,6 +32,7 @@ export default class JiraFields extends React.Component<Props> {
             PropTypes.array,
         ]).isRequired,
         instanceID: PropTypes.string.isRequired,
+        instanceType: PropTypes.string,
         onChange: PropTypes.func.isRequired,
         issueMetadata: PropTypes.object.isRequired,
         values: PropTypes.object,
@@ -86,6 +93,7 @@ export default class JiraFields extends React.Component<Props> {
             return (
                 <JiraFieldComponent
                     instanceID={this.props.instanceID}
+                    instanceType={this.props.instanceType}
                     key={key}
                     id={key}
                     issueMetadata={this.props.issueMetadata}

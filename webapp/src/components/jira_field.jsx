@@ -10,7 +10,7 @@ import SelectSetting from 'components/select_setting';
 import Input from 'components/input';
 import {isTeamField} from 'utils/jira_issue_metadata';
 
-import {JiraFieldCustomTypeEnums} from 'types/model';
+import {InstanceType, JiraFieldCustomTypeEnums} from 'types/model';
 
 import JiraEpicSelector from './data_selectors/jira_epic_selector';
 import JiraAutoCompleteSelector from './data_selectors/jira_autocomplete_selector';
@@ -22,6 +22,7 @@ export default class JiraField extends React.Component {
     static propTypes = {
         id: PropTypes.string.isRequired,
         instanceID: PropTypes.string.isRequired,
+        instanceType: PropTypes.string,
         field: PropTypes.object.isRequired,
         projectKey: PropTypes.string.isRequired,
         issueMetadata: PropTypes.object.isRequired,
@@ -224,6 +225,10 @@ export default class JiraField extends React.Component {
             );
         }
 
+        if (isCascadingField(field) && field.allowedValues && field.allowedValues.length) {
+            return this.renderCascadingSelect(selectProps);
+        }
+
         if (field.allowedValues && field.allowedValues.length) {
             const options = field.allowedValues.map((allowedValue) => {
                 const label = allowedValue.name ? allowedValue.name : allowedValue.value;
@@ -273,6 +278,52 @@ export default class JiraField extends React.Component {
         }
         return null;
     }
+
+    renderCascadingSelect(selectProps) {
+        const {field, id, value} = this.props;
+        const toOption = (allowedValue) => ({value: allowedValue.id, label: allowedValue.value || allowedValue.name});
+
+        const parentOptions = field.allowedValues.map(toOption);
+        const parentID = value && value.id;
+        const selectedParent = field.allowedValues.find((allowedValue) => allowedValue.id === parentID);
+        const childOptions = (selectedParent && selectedParent.children ? selectedParent.children : []).map(toOption);
+        const childID = value && value.child && value.child.id;
+
+        const onParentChange = (name, val) => this.props.onChange(id, {id: val});
+        const onChildChange = (name, val) => {
+            this.props.onChange(id, val ? {id: parentID, child: {id: val}} : {id: parentID});
+        };
+
+        return (
+            <>
+                <SelectSetting
+                    {...selectProps}
+                    name={id}
+                    options={parentOptions}
+                    onChange={onParentChange}
+                    isMulti={false}
+                    value={parentOptions.find((option) => option.value === parentID)}
+                />
+                {childOptions.length > 0 && (
+                    <SelectSetting
+                        {...selectProps}
+                        key={parentID}
+                        name={`${id}-child`}
+                        label={`${field.name} (child)`}
+                        required={selectProps.required && this.props.instanceType === InstanceType.SERVER}
+                        options={childOptions}
+                        onChange={onChildChange}
+                        isMulti={false}
+                        value={childOptions.find((option) => option.value === childID)}
+                    />
+                )}
+            </>
+        );
+    }
+}
+
+function isCascadingField(field) {
+    return field.schema.custom === JiraFieldCustomTypeEnums.CASCADING_SELECT || field.schema.type === 'option-with-child';
 }
 
 export function isFieldSupported(field) {

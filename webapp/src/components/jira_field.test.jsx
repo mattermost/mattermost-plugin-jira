@@ -2,9 +2,17 @@
 // See LICENSE.txt for license information.
 
 import React from 'react';
-import {fireEvent, render, screen} from '@testing-library/react';
+import {
+    act,
+    fireEvent,
+    render,
+    screen,
+} from '@testing-library/react';
+import userEvent from '@testing-library/user-event';
 
-import JiraField from './jira_field';
+import {InstanceType} from 'types/model';
+
+import JiraField, {isFieldSupported} from './jira_field';
 
 // The selector is connected to redux and fetches on mount, so it is replaced
 // with a stub that exposes the value it receives and the value it emits.
@@ -79,5 +87,141 @@ describe('components/JiraField team field', () => {
         renderField({value: {id: 'team-1'}});
 
         expect(screen.getByTestId('selector-value').textContent).toEqual('team-1');
+    });
+});
+
+describe('components/JiraField cascading select field', () => {
+    const cascadingField = {
+        key: 'customfield_10074',
+        name: 'Component',
+        required: true,
+        schema: {
+            type: 'option-with-child',
+            custom: 'com.atlassian.jira.plugin.system.customfieldtypes:cascadingselect',
+        },
+        allowedValues: [
+            {
+                id: '100',
+                value: 'Hardware',
+                children: [
+                    {id: '101', value: 'CPU'},
+                    {id: '102', value: 'Memory'},
+                ],
+            },
+            {
+                id: '200',
+                value: 'Software',
+                children: [{id: '201', value: 'Kernel'}],
+            },
+            {id: '300', value: 'Other'},
+        ],
+    };
+
+    const parentName = /^Component\s*\*?$/;
+    const childName = /^Component \(child\)/;
+
+    const renderField = (props = {}) => {
+        const onChange = jest.fn();
+        const validators = [];
+        const utils = render(
+            <JiraField
+                id='customfield_10074'
+                instanceID='https://jira.example.com'
+                field={cascadingField}
+                projectKey='KT'
+                issueMetadata={{projects: []}}
+                addValidate={(isValid) => validators.push(isValid)}
+                removeValidate={(isValid) => validators.splice(validators.indexOf(isValid), 1)}
+                onChange={onChange}
+                {...props}
+            />,
+        );
+
+        const validate = () => {
+            let valid = true;
+            act(() => {
+                validators.forEach((isValid) => {
+                    valid = isValid() && valid;
+                });
+            });
+            return valid;
+        };
+
+        return {onChange, validate, ...utils};
+    };
+
+    test('should submit the parent alone when a parent is picked', async () => {
+        const {onChange} = renderField();
+
+        await userEvent.click(screen.getByRole('combobox', {name: parentName}));
+        await userEvent.click(await screen.findByRole('option', {name: 'Hardware'}));
+
+        expect(onChange).toHaveBeenCalledWith('customfield_10074', {id: '100'});
+    });
+
+    test('should only list children of the selected parent', async () => {
+        renderField({value: {id: '200'}});
+
+        await userEvent.click(screen.getByRole('combobox', {name: childName}));
+
+        expect((await screen.findAllByRole('option')).map((o) => o.textContent)).toEqual(['Kernel']);
+    });
+
+    test('should submit the parent and child together when a child is picked', async () => {
+        const {onChange} = renderField({value: {id: '100'}});
+
+        await userEvent.click(screen.getByRole('combobox', {name: childName}));
+        await userEvent.click(await screen.findByRole('option', {name: 'Memory'}));
+
+        expect(onChange).toHaveBeenCalledWith('customfield_10074', {id: '100', child: {id: '102'}});
+    });
+
+    test('should hide the child select until a parent with children is selected', () => {
+        const {rerender} = renderField();
+        expect(screen.queryByRole('combobox', {name: childName})).not.toBeInTheDocument();
+
+        rerender(
+            <JiraField
+                id='customfield_10074'
+                instanceID='https://jira.example.com'
+                field={cascadingField}
+                projectKey='KT'
+                issueMetadata={{projects: []}}
+                addValidate={jest.fn()}
+                removeValidate={jest.fn()}
+                onChange={jest.fn()}
+                value={{id: '300'}}
+            />,
+        );
+        expect(screen.queryByRole('combobox', {name: childName})).not.toBeInTheDocument();
+    });
+
+    test('should block a required field with a parent but no child on Jira Server', () => {
+        const {validate} = renderField({value: {id: '100'}, instanceType: InstanceType.SERVER});
+
+        expect(validate()).toBe(false);
+    });
+
+    test('should pass a required field with both parent and child on Jira Server', () => {
+        const {validate} = renderField({value: {id: '100', child: {id: '101'}}, instanceType: InstanceType.SERVER});
+
+        expect(validate()).toBe(true);
+    });
+
+    test('should pass a required field with only a parent on Jira Cloud', () => {
+        const {validate} = renderField({value: {id: '100'}, instanceType: InstanceType.CLOUD});
+
+        expect(validate()).toBe(true);
+    });
+});
+
+describe('isFieldSupported', () => {
+    test('should not support a cascading field without allowed values', () => {
+        expect(isFieldSupported({
+            name: 'Component',
+            required: true,
+            schema: {type: 'option-with-child'},
+            allowedValues: [],
+        })).toBe(false);
     });
 });

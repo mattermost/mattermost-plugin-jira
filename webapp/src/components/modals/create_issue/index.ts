@@ -13,7 +13,7 @@ import {
     fetchJiraIssueMetadataForProjects,
     redirectConnect,
 } from 'actions';
-import {getCreateModal, isCreateModalVisible} from 'selectors';
+import {getCreateModal, getInstalledInstances, isCreateModalVisible} from 'selectors';
 
 import {GlobalState} from 'types/store';
 
@@ -30,6 +30,7 @@ const mapStateToProps = (state: GlobalState) => {
         description,
         channelId,
         currentTeam,
+        installedInstances: getInstalledInstances(state),
     };
 };
 

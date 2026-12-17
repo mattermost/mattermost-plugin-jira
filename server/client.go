@@ -449,9 +449,14 @@ func MakeCreateIssueURL(instance Instance, project *jira.Project, issue *jira.Is
 		switch fieldTyped := field.(type) {
 		case string: // handles fields like url, short text, paragraph
 			q.Add(key, fieldTyped)
-		case map[string]interface{}: // handles fields like dropdown
+		case map[string]interface{}: // handles fields like dropdown and cascading select
 			if id, ok := fieldTyped["id"].(string); ok {
 				q.Add(key, id)
+			}
+			if child, ok := fieldTyped["child"].(map[string]interface{}); ok {
+				if childID, ok := child["id"].(string); ok {
+					q.Add(key+":1", childID)
+				}
 			}
 		case []interface{}: // handles fields like labels, checkbox, flags
 			for _, element := range fieldTyped {
