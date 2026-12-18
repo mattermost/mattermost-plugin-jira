@@ -970,28 +970,29 @@ func executeInstanceUninstall(p *Plugin, c *plugin.Context, header *model.Comman
 Don't forget to remove Jira-side webhook in [Jira System Settings/Webhooks](%s)'
 `, uninstalled.GetManageAppsURL(), uninstalled.GetManageWebhooksURL())
 
-	for _, warning := range uninstallCleanupWarnings(cleanup) {
+	for _, warning := range uninstallCleanupWarnings(uninstalled.GetID(), cleanup) {
 		uninstallInstructions += "\n:warning: " + warning
 	}
 	return p.response(header, uninstallInstructions)
 }
 
-func uninstallCleanupWarnings(cleanup UninstallCleanup) []string {
+func uninstallCleanupWarnings(instanceID types.ID, cleanup UninstallCleanup) []string {
+	disconnectCommand := fmt.Sprintf("`/jira disconnect %s`", instanceID)
 	var warnings []string
 	if cleanup.SweepErr != nil {
 		warnings = append(warnings, fmt.Sprintf(
-			"Could not scan the Jira user records, so users connected to this instance were left connected; they may need to run `/jira disconnect` manually. Error: %v.",
-			cleanup.SweepErr))
+			"Could not scan the Jira user records, so users connected to this instance were left connected; they may need to run %s manually. Error: %v.",
+			disconnectCommand, cleanup.SweepErr))
 	}
 	if cleanup.FailedDisconnects > 0 {
 		warnings = append(warnings, fmt.Sprintf(
-			"Failed to disconnect %d user(s) from this instance; they may need to run `/jira disconnect` manually.",
-			cleanup.FailedDisconnects))
+			"Failed to disconnect %d user(s) from this instance; they may need to run %s manually.",
+			cleanup.FailedDisconnects, disconnectCommand))
 	}
 	if cleanup.UnreadableRecords > 0 {
 		warnings = append(warnings, fmt.Sprintf(
-			"Could not read %d Jira user record(s), so they were skipped; any of those users who were connected to this instance may need to run `/jira disconnect` manually.",
-			cleanup.UnreadableRecords))
+			"Could not read %d Jira user record(s), so they were skipped; any of those users who were connected to this instance may need to run %s manually.",
+			cleanup.UnreadableRecords, disconnectCommand))
 	}
 	if cleanup.DeleteInstanceErr != nil {
 		warnings = append(warnings, fmt.Sprintf(

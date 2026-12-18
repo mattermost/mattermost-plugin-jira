@@ -638,10 +638,10 @@ func TestPlugin_ExecuteCommand_Uninstall(t *testing.T) {
 }
 
 func TestUninstallCleanupWarnings(t *testing.T) {
-	assert.Empty(t, uninstallCleanupWarnings(UninstallCleanup{}),
+	assert.Empty(t, uninstallCleanupWarnings(testInstance1.GetID(), UninstallCleanup{}),
 		"a clean uninstall must not warn about anything")
 
-	warnings := uninstallCleanupWarnings(UninstallCleanup{
+	warnings := uninstallCleanupWarnings(testInstance1.GetID(), UninstallCleanup{
 		FailedDisconnects: 1,
 		UnreadableRecords: 2,
 		SweepErr:          errors.New("TESTING kv store unavailable"),
@@ -652,6 +652,12 @@ func TestUninstallCleanupWarnings(t *testing.T) {
 	assert.Contains(t, warnings[1], "disconnect 1 user(s)")
 	assert.Contains(t, warnings[2], "read 2 Jira user record(s)")
 	assert.Contains(t, warnings[3], "TESTING instance blob locked")
+
+	// A bare `/jira disconnect` would pick a still-installed instance instead.
+	disconnectCommand := "`/jira disconnect " + testInstance1.GetID().String() + "`"
+	for _, warning := range warnings[:3] {
+		assert.Contains(t, warning, disconnectCommand)
+	}
 }
 
 func TestPlugin_ExecuteCommand_Assign(t *testing.T) {
