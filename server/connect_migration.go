@@ -53,10 +53,11 @@ func (p *Plugin) migrateAwayFromConnect(instances *Instances) {
 
 // disconnectConnectUsers disconnects users of an OAuth 2.0 instance whose
 // connection was made with the Atlassian Connect app, and asks them to reconnect.
-// Users found before a listing error are still processed.
+// Users found before a listing error, or alongside unreadable records, are
+// still processed; either case returns an error so the migration is retried.
 func (p *Plugin) disconnectConnectUsers(instanceID types.ID) error {
 	var userIDs []types.ID
-	_, err := p.userStore.MapUsers(func(user *User) error {
+	unreadable, err := p.userStore.MapUsers(func(user *User) error {
 		if user.ConnectedInstances == nil || !user.ConnectedInstances.checkIfExists(instanceID) {
 			return nil
 		}
@@ -67,6 +68,9 @@ func (p *Plugin) disconnectConnectUsers(instanceID types.ID) error {
 		userIDs = append(userIDs, user.MattermostUserID)
 		return nil
 	})
+	if err == nil && unreadable > 0 {
+		err = fmt.Errorf("could not read %d user record(s)", unreadable)
+	}
 	if err != nil {
 		p.client.Log.Warn("Failed to list users for the Connect migration", "instance", instanceID.String(), "error", err.Error())
 	}
