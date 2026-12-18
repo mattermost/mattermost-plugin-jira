@@ -2,7 +2,8 @@
 // See LICENSE.txt for license information.
 
 import React from 'react';
-import {act} from '@testing-library/react';
+import {act, screen} from '@testing-library/react';
+import userEvent from '@testing-library/user-event';
 import {Provider} from 'react-redux';
 import {IntlProvider} from 'react-intl';
 import configureStore from 'redux-mock-store';
@@ -11,17 +12,25 @@ import thunk from 'redux-thunk';
 import issueMetadata from 'testdata/cloud-get-create-issue-metadata-for-project.json';
 
 import {FilterField, FilterFieldInclusion, IssueMetadata} from 'types/model';
-import {getCustomFieldFiltersForProjects, isEpicLinkField} from 'utils/jira_issue_metadata';
-import {defaultMockState, mockTheme, renderWithRedux} from 'testlib/test-utils';
+import {getCustomFieldFiltersForProjects, isEpicLinkField, isTeamField} from 'utils/jira_issue_metadata';
+import {defaultMockState, renderWithRedux} from 'testlib/test-utils';
 
 import ChannelSubscriptionFilter, {Props} from './channel_subscription_filter';
 
 const mockStore = configureStore([thunk]);
 
+// The selector is connected to redux and fetches on mount, so it is replaced
+// with a stub that exposes the value it receives. It is serialized so that a
+// single-element array is distinguishable from a plain ID.
+jest.mock('components/data_selectors/jira_team_selector', () => ({
+    __esModule: true,
+    default: (props: {value: string}) => <span data-testid='team-selector-value'>{JSON.stringify(props.value)}</span>,
+}));
+
 describe('components/ChannelSubscriptionFilter', () => {
     const fields = getCustomFieldFiltersForProjects(issueMetadata, [issueMetadata.projects[0].key], []);
     const baseProps: Props = {
-        theme: mockTheme,
+        projectKey: 'KT',
         fields,
         field: fields.find((f) => f.key === 'priority') as FilterField,
         value: {
@@ -89,39 +98,37 @@ describe('components/ChannelSubscriptionFilter', () => {
         expect(ref.current).toBeDefined();
     });
 
-    test('should render correct inclusion captions for different include choices', async () => {
-        const props = {...baseProps};
-        const ref = React.createRef<ChannelSubscriptionFilter>();
+    // A saved team is stored as a single-element values array, but the selector
+    // takes a plain team ID, so the filter has to unwrap it (MM-70879).
+    test('should pass the saved team of a team filter down as a plain ID', async () => {
+        const props: Props = {
+            ...baseProps,
+            field: fields.find(isTeamField) as FilterField,
+            value: {
+                key: 'teamField',
+                inclusion: FilterFieldInclusion.INCLUDE_ANY,
+                values: ['team-1'],
+            },
+        };
+
         await act(async () => {
-            renderWithRedux(
-                <ChannelSubscriptionFilter
-                    {...props}
-                    ref={ref}
-                />,
-            );
+            renderWithRedux(<ChannelSubscriptionFilter {...props}/>);
         });
 
-        expect(ref.current).toBeDefined();
+        expect(screen.getByTestId('team-selector-value').textContent).toEqual('"team-1"');
+    });
 
-        const formatFunc = ref.current?.renderInclusionDropdownOption;
-        expect(formatFunc).toBeDefined();
+    test('should describe each inclusion choice in the open dropdown', async () => {
+        await act(async () => {
+            renderWithRedux(<ChannelSubscriptionFilter {...baseProps}/>);
+        });
 
-        const tests = [
-            ['include_any', 'Includes either of the values (or)'],
-            ['include_all', 'Includes all of the values (and)'],
-            ['exclude_any', 'Excludes all of the values'],
-            ['empty', 'Includes when the value is empty'],
-        ];
+        await userEvent.click(screen.getByRole('combobox', {name: 'Inclusion'}));
 
-        // Select dropdown is open
-        for (const t of tests) {
-            const element = formatFunc?.({value: t[0], label: t[1]}, {context: ''});
-            expect(element).toBeDefined();
-        }
-
-        // Select dropdown is closed - returns the label directly
-        const result = formatFunc?.({value: 'include_any', label: 'Some Option Label'}, {context: 'value'});
-        expect(result).toEqual('Some Option Label');
+        expect(await screen.findByText('Includes either of the values (or)')).toBeInTheDocument();
+        expect(screen.getByText('Excludes all of the values')).toBeInTheDocument();
+        expect(screen.getByText('Includes when the value is empty')).toBeInTheDocument();
+        expect(screen.getByText('Includes the specified values or when the value is empty')).toBeInTheDocument();
     });
 
     test('checkFieldConflictError should return an error string when there is a conflict', async () => {
@@ -194,7 +201,10 @@ describe('components/ChannelSubscriptionFilter', () => {
         );
 
         // With EXCLUDE_ANY for securitylevel, isValid should be false
-        const isValid = ref.current?.isValid();
+        let isValid;
+        act(() => {
+            isValid = ref.current?.isValid();
+        });
         expect(isValid).toBe(false);
 
         // The error is returned by checkInclusionError method

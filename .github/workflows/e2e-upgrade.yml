@@ -1,0 +1,98 @@
+name: e2e-upgrade
+
+# Installs a previous release, seeds data through it, upgrades to the plugin built from this commit, and checks the
+# seeded data still works. Non-blocking. See the "Upgrade tests" section of e2e/playwright/README.md.
+on:
+  pull_request:
+    # Changes that could break reading data an earlier release stored.
+    paths:
+      - "server/plugin.go"
+      - "server/config.go"
+      - "server/kv.go"
+      - "server/instance*.go"
+      - "server/instances.go"
+      - "server/user*.go"
+      - "server/settings*.go"
+      - "server/subscribe*.go"
+      - "server/team_fields.go"
+      - "server/connect_migration*.go"
+      - "server/webhook*.go"
+      - "plugin.json"
+      - "build/custom.mk"
+      - "e2e/playwright/**"
+      - ".github/workflows/e2e-upgrade.yml"
+  schedule:
+    # Daily at 04:00 UTC
+    - cron: "0 4 * * *"
+  workflow_dispatch:
+    inputs:
+      from:
+        description: "Release to upgrade from (vX.Y.Z, or latest for the newest release of the build's major)"
+        default: latest
+
+permissions:
+  contents: read
+
+concurrency:
+  group: e2e-upgrade-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  upgrade:
+    name: Upgrade from ${{ matrix.from }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    continue-on-error: true
+    strategy:
+      fail-fast: false
+      matrix:
+        # latest is the newest release of the build's major. v5.0.0 is the last release with Atlassian Connect, so
+        # it covers the Connect migration. A manual run tests only the release it names.
+        from: ${{ fromJSON(inputs.from && format('["{0}"]', inputs.from) || '["latest", "v5.0.0"]') }}
+    env:
+      CI: true
+      # The oldest server the plugin supports; old releases may not run on master.
+      MM_IMAGE: mattermost/mattermost-enterprise-edition:release-12.0
+      # Adds the TLS gateway that answers as auth.atlassian.com and api.atlassian.com for released bundles.
+      COMPOSE_FILE: docker-compose.yml:docker-compose.upgrade.yml
+    steps:
+      # make dist derives the plugin version from git tags, and the apply step compares it with the base release.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - uses: ./.github/actions/e2e-setup
+        with:
+          build: e2e-dist
+          browser: true
+          stack: true
+
+      - name: Type-check e2e
+        working-directory: e2e/playwright
+        run: npm run tsc
+
+      - name: Run the upgrade tests
+        working-directory: e2e/playwright
+        env:
+          E2E_UPGRADE_FROM: ${{ matrix.from }}
+          # Lists releases and downloads the base bundle.
+          GH_TOKEN: ${{ github.token }}
+        run: npm test
+
+      - name: Collect container logs
+        if: failure()
+        working-directory: e2e/playwright
+        run: |
+          mkdir -p results
+          docker compose ps -a > results/containers.txt
+          docker compose logs --no-color > results/containers.log 2>&1 || true
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: failure() || cancelled()
+        with:
+          name: e2e-upgrade-${{ matrix.from }}-${{ github.run_attempt }}
+          path: |
+            e2e/playwright/results
+            e2e/playwright/playwright-report
+          retention-days: 14

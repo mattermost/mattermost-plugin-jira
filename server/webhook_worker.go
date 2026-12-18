@@ -4,6 +4,9 @@
 package main
 
 import (
+	"fmt"
+	"runtime/debug"
+
 	"github.com/pkg/errors"
 
 	"github.com/mattermost/mattermost-plugin-jira/server/utils/types"
@@ -38,6 +41,16 @@ func (ww webhookWorker) process(msg *webhookMessage) (err error) {
 		if errors.Is(err, ErrWebhookIgnored) {
 			// ignore ErrWebhookIgnored - from here up it's a success
 			err = nil
+		}
+	}()
+	defer func() {
+		if x := recover(); x != nil {
+			ww.p.client.Log.Error("Recovered from a panic while processing a webhook",
+				"workerID", ww.id,
+				"instanceID", msg.InstanceID.String(),
+				"error", fmt.Sprintf("%v", x),
+				"stack", string(debug.Stack()))
+			err = errors.Errorf("recovered from a panic while processing a webhook: %v", x)
 		}
 	}()
 
@@ -97,11 +110,24 @@ func (ww webhookWorker) process(msg *webhookMessage) (err error) {
 		if !hasConnectedMember {
 			ww.p.client.Log.Info("Skipping subscription post to DM/GM channel with no connected members; removing orphaned subscriptions",
 				"ChannelID", channelSubscribed.ChannelID, "InstanceID", string(msg.InstanceID))
-			if removeErr := ww.p.removeSubscriptionsForChannel(msg.InstanceID, channelSubscribed.ChannelID); removeErr != nil {
+			if _, removeErr := ww.p.removeSubscriptionsForChannel(msg.InstanceID, channelSubscribed.ChannelID); removeErr != nil {
 				ww.p.client.Log.Warn("Failed to remove orphaned DM/GM subscriptions",
 					"ChannelID", channelSubscribed.ChannelID, "InstanceID", string(msg.InstanceID), "Error", removeErr.Error())
 			}
 			continue
+		}
+
+		if !isDirectOrGroupChannel(channel) {
+			hasMember, err := ww.p.channelHasActiveHumanMember(channel.Id)
+			if err != nil {
+				ww.p.client.Log.Warn("Failed to check channel members before posting subscription notification",
+					"ChannelID", channelSubscribed.ChannelID, "InstanceID", string(msg.InstanceID), "Error", err.Error())
+			} else if !hasMember {
+				ww.p.client.Log.Info("Skipping subscription post to channel with no members; removing its subscriptions",
+					"ChannelID", channelSubscribed.ChannelID, "InstanceID", string(msg.InstanceID))
+				ww.p.removeSubscriptionsForEmptyChannel(msg.InstanceID, channel.Id)
+				continue
+			}
 		}
 
 		if _, _, err1 := wh.PostToChannel(ww.p, msg.InstanceID, channelSubscribed.ChannelID, botUserID, channelSubscribed.Name); err1 != nil {

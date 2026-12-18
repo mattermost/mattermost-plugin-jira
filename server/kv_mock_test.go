@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"net/http"
 	"path/filepath"
-	"strings"
 	"testing"
 
 	jira "github.com/andygrunwald/go-jira"
@@ -113,21 +112,6 @@ func (store mockUserStore) MapUsers(func(*User) error) (int, error) {
 
 type mockInstanceStore struct {
 	mock.Mock
-}
-
-func (store *mockInstanceStore) CreateInactiveCloudInstance(types.ID, string) (string, error) {
-	return strings.Repeat("a", 64), nil
-}
-func (store *mockInstanceStore) LoadPendingCloudSetupRoute(types.ID) (types.ID, error) {
-	return "", nil
-}
-
-func (store *mockInstanceStore) StorePendingCloudSetupRoute(types.ID, types.ID) error {
-	return nil
-}
-
-func (store *mockInstanceStore) DeletePendingCloudSetupRoute(types.ID) error {
-	return nil
 }
 
 func (store *mockInstanceStore) DeleteInstance(types.ID) error {

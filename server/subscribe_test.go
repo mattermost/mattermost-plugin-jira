@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"io"
 	"regexp"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -461,6 +462,93 @@ func TestListChannelSubscriptions(t *testing.T) {
 			assert.NotNil(t, actual)
 
 			tc.RunAssertions(t, actual)
+		})
+	}
+}
+
+func TestExecuteSubscribeList(t *testing.T) {
+	const userID = "connected_user"
+	subscriptionBytes, err := json.Marshal(withExistingChannelSubscriptions([]ChannelSubscription{
+		{
+			ID:         model.NewId(),
+			ChannelID:  "channel1",
+			Name:       "Sub In This Channel",
+			Filters:    SubscriptionFilters{Projects: NewStringSet("PROJ")},
+			InstanceID: testInstance1.GetID(),
+		},
+		{
+			ID:         model.NewId(),
+			ChannelID:  "channel2",
+			Name:       "Sub In Other Channel",
+			Filters:    SubscriptionFilters{Projects: NewStringSet("EXT")},
+			InstanceID: testInstance1.GetID(),
+		},
+	}))
+	require.NoError(t, err)
+
+	for name, tc := range map[string]struct {
+		userRoles            string
+		rolesAllowed         string
+		hasChannelPermission bool
+		assertMessage        func(t *testing.T, msg string)
+	}{
+		"system admin sees subscriptions across channels": {
+			userRoles: "system_user system_admin",
+			assertMessage: func(t *testing.T, msg string) {
+				assert.Contains(t, msg, "Sub In This Channel")
+				assert.Contains(t, msg, "Sub In Other Channel")
+			},
+		},
+		"channel admin sees only the current channel's subscriptions": {
+			userRoles:            "system_user",
+			rolesAllowed:         "channel_admin",
+			hasChannelPermission: true,
+			assertMessage: func(t *testing.T, msg string) {
+				assert.Equal(t, "This channel has subscribed to the following Jira notifications. To modify a subscription, type `/jira subscribe edit`\n"+
+					"* (1) https://jiraurl1.com\n\t* PROJ - Sub In This Channel", msg)
+			},
+		},
+		"non channel admin is told the configured role is required": {
+			userRoles:    "system_user",
+			rolesAllowed: "channel_admin",
+			assertMessage: func(t *testing.T, msg string) {
+				assert.Equal(t, "You don't have permission to manage subscriptions in this channel (is not channel admin).", msg)
+			},
+		},
+		"non system admin is refused when only system admins are allowed": {
+			userRoles: "system_user",
+			assertMessage: func(t *testing.T, msg string) {
+				assert.Equal(t, "You don't have permission to manage subscriptions in this channel (is not system admin).", msg)
+			},
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			api := &plugintest.API{}
+			api.On("GetUser", userID).Return(&model.User{Id: userID, Roles: tc.userRoles}, nil)
+			api.On("KVGet", testSubKey).Return(subscriptionBytes, nil)
+			api.On("GetChannel", "channel1").Return(&model.Channel{Id: "channel1", TeamId: "team1Id", Name: "channel-1-name", Type: model.ChannelTypeOpen}, nil)
+			api.On("GetChannel", "channel2").Return(&model.Channel{Id: "channel2", TeamId: "team1Id", Name: "channel-2-name", Type: model.ChannelTypeOpen}, nil)
+			api.On("GetTeam", "team1Id").Return(&model.Team{Id: "team1Id", DisplayName: "Team 1 Display Name"}, nil)
+			api.On("HasPermissionTo", userID, model.PermissionManageSystem).Return(false)
+			api.On("HasPermissionToChannel", userID, "channel1", model.PermissionManagePublicChannelProperties).Return(tc.hasChannelPermission)
+
+			var msg string
+			api.On("SendEphemeralPost", userID, mock.AnythingOfType("*model.Post")).Run(func(args mock.Arguments) {
+				msg = args.Get(1).(*model.Post).Message
+			}).Return(&model.Post{}).Once()
+
+			p := &Plugin{}
+			p.SetAPI(api)
+			p.client = pluginapi.NewClient(api, p.Driver)
+			p.updateConfig(func(conf *config) {
+				conf.RolesAllowedToEditJiraSubscriptions = tc.rolesAllowed
+			})
+			p.instanceStore = p.getMockInstanceStoreKV(1)
+			p.userStore = getMockUserStoreKV()
+
+			executeSubscribeList(p, nil, &model.CommandArgs{UserId: userID, ChannelId: "channel1", TeamId: "team1Id"})
+
+			tc.assertMessage(t, msg)
 		})
 	}
 }
@@ -1806,8 +1894,9 @@ func TestRemoveSubscriptionsForChannelIndexDrift(t *testing.T) {
 		return len(savedSubs.Channel.ByID) == 0
 	}), mock.AnythingOfType("model.PluginKVSetOptions")).Return(true, nil)
 
-	err = p.removeSubscriptionsForChannel(testInstance1.GetID(), dmChannelID)
+	removed, err := p.removeSubscriptionsForChannel(testInstance1.GetID(), dmChannelID)
 	assert.NoError(t, err)
+	assert.Len(t, removed, 1)
 	api.AssertExpectations(t)
 }
 
@@ -1931,10 +2020,301 @@ func TestRemoveSubscriptionsForChannel(t *testing.T) {
 				}), mock.AnythingOfType("model.PluginKVSetOptions")).Return(true, nil)
 			}
 
-			err = p.removeSubscriptionsForChannel(testInstance1.GetID(), dmChannelID)
+			removed, err := p.removeSubscriptionsForChannel(testInstance1.GetID(), dmChannelID)
 			assert.NoError(t, err)
+			assert.Len(t, removed, len(tc.existingSubs)-len(tc.expectedRemainingByID))
 		})
 	}
+}
+
+func TestChannelHasActiveHumanMember(t *testing.T) {
+	const channelID = "openchannelaaaaaaaaaaaaaa"
+
+	deactivatedPage := func() []*model.User {
+		users := make([]*model.User, emptyChannelScanPageSize)
+		for i := range users {
+			users[i] = &model.User{Id: "inactive" + strconv.Itoa(i), DeleteAt: 1}
+		}
+		return users
+	}
+
+	for name, tc := range map[string]struct {
+		memberCount      int64
+		memberCountAfter *int64
+		pages            [][]*model.User
+		expected         bool
+	}{
+		"member joins during the scan": {
+			memberCount:      1,
+			memberCountAfter: model.NewPointer(int64(2)),
+			pages:            [][]*model.User{{{Id: "bot1", IsBot: true}}},
+			expected:         true,
+		},
+		"human skipped by a page shift": {
+			memberCount: 2,
+			pages:       [][]*model.User{deactivatedPage(), {{Id: "bot1", IsBot: true}}},
+			expected:    true,
+		},
+		"bot seen twice across a page shift is counted once": {
+			memberCount: 2,
+			pages: [][]*model.User{
+				append(deactivatedPage()[:emptyChannelScanPageSize-1], &model.User{Id: "bot1", IsBot: true}),
+				{{Id: "bot1", IsBot: true}},
+			},
+			expected: true,
+		},
+		"no members": {
+			memberCount: 0,
+			expected:    false,
+		},
+		"only bots": {
+			memberCount: 2,
+			pages:       [][]*model.User{{{Id: "bot1", IsBot: true}, {Id: "bot2", IsBot: true}}},
+			expected:    false,
+		},
+		"bot and deactivated user": {
+			memberCount: 1,
+			pages:       [][]*model.User{{{Id: "bot1", IsBot: true}, {Id: "user1", DeleteAt: 1}}},
+			expected:    false,
+		},
+		"bot and active user": {
+			memberCount: 2,
+			pages:       [][]*model.User{{{Id: "bot1", IsBot: true}, {Id: "user1"}}},
+			expected:    true,
+		},
+		"active user after a full page of deactivated users": {
+			memberCount: 1,
+			pages:       [][]*model.User{deactivatedPage(), {{Id: "zoe"}}},
+			expected:    true,
+		},
+		"assumes occupied when the scan limit is reached": {
+			memberCount: 1,
+			pages: func() [][]*model.User {
+				pages := make([][]*model.User, emptyChannelMaxScanPages)
+				for i := range pages {
+					pages[i] = deactivatedPage()
+				}
+				return pages
+			}(),
+			expected: true,
+		},
+		"large channel skips the member scan": {
+			memberCount: emptyChannelMemberScanLimit + 1,
+			expected:    true,
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			api := &plugintest.API{}
+			p := Plugin{}
+			p.SetAPI(api)
+			p.client = pluginapi.NewClient(api, p.Driver)
+
+			api.On("GetChannelStats", channelID).Return(&model.ChannelStats{ChannelId: channelID, MemberCount: tc.memberCount}, nil).Once()
+			memberCountAfter := tc.memberCount
+			if tc.memberCountAfter != nil {
+				memberCountAfter = *tc.memberCountAfter
+			}
+			api.On("GetChannelStats", channelID).Return(&model.ChannelStats{ChannelId: channelID, MemberCount: memberCountAfter}, nil).Maybe()
+			for page, users := range tc.pages {
+				api.On("GetUsersInChannel", channelID, model.ChannelSortByUsername, page, emptyChannelScanPageSize).Return(users, nil)
+			}
+
+			hasMember, err := p.channelHasActiveHumanMember(channelID)
+			require.NoError(t, err)
+			assert.Equal(t, tc.expected, hasMember)
+			api.AssertNumberOfCalls(t, "GetUsersInChannel", len(tc.pages))
+		})
+	}
+}
+
+func TestCleanupSubscriptionsInEmptiedChannel(t *testing.T) {
+	const (
+		botUserID      = "botuser___________________"
+		channelID      = "openchannelaaaaaaaaaaaaaa"
+		otherChannelID = "otherchannelbbbbbbbbbbbbbb"
+	)
+
+	newSub := func(id, name, channelID string) ChannelSubscription {
+		return ChannelSubscription{
+			ID:        id,
+			Name:      name,
+			ChannelID: channelID,
+			Filters:   SubscriptionFilters{Events: NewStringSet("jira:issue_created")},
+		}
+	}
+
+	setup := func(t *testing.T, subs []ChannelSubscription) (*plugintest.API, *Plugin) {
+		api := &plugintest.API{}
+		p := &Plugin{}
+		p.updateConfig(func(conf *config) {
+			conf.Secret = someSecret
+			conf.botUserID = botUserID
+		})
+		p.SetAPI(api)
+		p.client = pluginapi.NewClient(api, p.Driver)
+		p.instanceStore = p.getMockInstanceStoreKV(1)
+
+		existingBytes, err := json.Marshal(withExistingChannelSubscriptions(subs))
+		require.NoError(t, err)
+		api.On("KVGet", testSubKey).Return(existingBytes, nil)
+		return api, p
+	}
+
+	t.Run("removes subscriptions and posts a closing message when the last member leaves", func(t *testing.T) {
+		api, p := setup(t, []ChannelSubscription{
+			newSub("sub1______________________", "Bugs", channelID),
+			newSub("sub2______________________", "Tasks", channelID),
+			newSub("sub3______________________", "Other", otherChannelID),
+		})
+
+		api.On("GetChannel", channelID).Return(&model.Channel{Id: channelID, Type: model.ChannelTypeOpen}, nil)
+		api.On("GetChannelStats", channelID).Return(&model.ChannelStats{ChannelId: channelID, MemberCount: 0}, nil)
+		api.On("KVSetWithOptions", testSubKey, mock.MatchedBy(func(data []byte) bool {
+			var savedSubs Subscriptions
+			if unmarshalErr := json.Unmarshal(data, &savedSubs); unmarshalErr != nil {
+				return false
+			}
+			_, hasOther := savedSubs.Channel.ByID["sub3______________________"]
+			return hasOther && len(savedSubs.Channel.ByID) == 1
+		}), mock.AnythingOfType("model.PluginKVSetOptions")).Return(true, nil)
+		api.On("CreatePost", mock.MatchedBy(func(post *model.Post) bool {
+			return post.ChannelId == channelID &&
+				post.UserId == botUserID &&
+				strings.Contains(post.Message, `* "Bugs"`) &&
+				strings.Contains(post.Message, `* "Tasks"`) &&
+				!strings.Contains(post.Message, "Other")
+		})).Return(&model.Post{Id: "closingpost"}, nil)
+
+		p.cleanupSubscriptionsInEmptiedChannel(channelID)
+
+		api.AssertExpectations(t)
+	})
+
+	emptyChannel := func(api *plugintest.API) {
+		api.On("GetChannel", channelID).Return(&model.Channel{Id: channelID, Type: model.ChannelTypeOpen}, nil)
+		api.On("GetChannelStats", channelID).Return(&model.ChannelStats{ChannelId: channelID, MemberCount: 0}, nil)
+		api.On("KVSetWithOptions", testSubKey, mock.Anything, mock.AnythingOfType("model.PluginKVSetOptions")).Return(true, nil)
+	}
+
+	t.Run("lists subscription names in the closing message without escaping them", func(t *testing.T) {
+		api, p := setup(t, []ChannelSubscription{newSub("sub1______________________", `Ops "night" watch`, channelID)})
+		emptyChannel(api)
+
+		var message string
+		api.On("CreatePost", mock.AnythingOfType("*model.Post")).Run(func(args mock.Arguments) {
+			message = args.Get(0).(*model.Post).Message
+		}).Return(&model.Post{Id: "closingpost"}, nil)
+
+		p.cleanupSubscriptionsInEmptiedChannel(channelID)
+
+		assert.Contains(t, message, `* "Ops "night" watch"`)
+		assert.NotContains(t, message, `\"`)
+	})
+
+	noRetryDelay := func(t *testing.T) {
+		previous := closingPostRetryDelay
+		closingPostRetryDelay = 0
+		t.Cleanup(func() { closingPostRetryDelay = previous })
+	}
+
+	t.Run("retries a failed closing post", func(t *testing.T) {
+		noRetryDelay(t)
+		api, p := setup(t, []ChannelSubscription{newSub("sub1______________________", "Bugs", channelID)})
+		emptyChannel(api)
+		api.On("CreatePost", mock.AnythingOfType("*model.Post")).Return(nil, &model.AppError{Message: "post failed"}).Once()
+		api.On("CreatePost", mock.AnythingOfType("*model.Post")).Return(&model.Post{Id: "closingpost"}, nil).Once()
+
+		p.cleanupSubscriptionsInEmptiedChannel(channelID)
+
+		api.AssertNumberOfCalls(t, "CreatePost", 2)
+		api.AssertNotCalled(t, "LogWarn", mock.Anything, mock.Anything, mock.Anything, mock.Anything, mock.Anything, mock.Anything, mock.Anything)
+	})
+
+	t.Run("logs a closing post that keeps failing separately from a failed removal", func(t *testing.T) {
+		noRetryDelay(t)
+		api, p := setup(t, []ChannelSubscription{newSub("sub1______________________", "Bugs", channelID)})
+		emptyChannel(api)
+		api.On("CreatePost", mock.AnythingOfType("*model.Post")).Return(nil, &model.AppError{Message: "post failed"})
+		api.On("LogWarn", "Removed subscriptions from empty channel but failed to post the closing message",
+			mock.Anything, mock.Anything, mock.Anything, mock.Anything, mock.Anything, mock.Anything).Return()
+
+		p.cleanupSubscriptionsInEmptiedChannel(channelID)
+
+		api.AssertNumberOfCalls(t, "CreatePost", closingPostAttempts)
+		api.AssertExpectations(t)
+		api.AssertNotCalled(t, "LogWarn", "Failed to remove subscriptions from empty channel",
+			mock.Anything, mock.Anything, mock.Anything, mock.Anything, mock.Anything, mock.Anything)
+	})
+
+	t.Run("keeps subscriptions when a member joins and subscribes during the removal", func(t *testing.T) {
+		api, p := setup(t, []ChannelSubscription{newSub("sub1______________________", "Bugs", channelID)})
+		api.On("GetChannel", channelID).Return(&model.Channel{Id: channelID, Type: model.ChannelTypeOpen}, nil)
+		api.On("GetChannelStats", channelID).Return(&model.ChannelStats{ChannelId: channelID, MemberCount: 0}, nil).Twice()
+		api.On("KVSetWithOptions", testSubKey, mock.Anything, mock.AnythingOfType("model.PluginKVSetOptions")).Return(false, nil).Once()
+		api.On("GetChannelStats", channelID).Return(&model.ChannelStats{ChannelId: channelID, MemberCount: 1}, nil)
+		api.On("GetUsersInChannel", channelID, model.ChannelSortByUsername, 0, emptyChannelScanPageSize).
+			Return([]*model.User{{Id: "joineduser"}}, nil)
+
+		p.cleanupSubscriptionsInEmptiedChannel(channelID)
+
+		api.AssertNumberOfCalls(t, "KVSetWithOptions", 1)
+		api.AssertNotCalled(t, "CreatePost", mock.Anything)
+	})
+
+	t.Run("keeps the next instance's subscriptions when a member joins during the first instance's cleanup", func(t *testing.T) {
+		api, p := setup(t, []ChannelSubscription{newSub("sub1______________________", "Bugs", channelID)})
+		p.instanceStore = p.getMockInstanceStoreKV(2)
+		secondBytes, err := json.Marshal(withExistingChannelSubscriptions([]ChannelSubscription{newSub("sub2______________________", "Tasks", channelID)}))
+		require.NoError(t, err)
+		api.On("KVGet", keyWithInstanceID(mockInstance2URL, JiraSubscriptionsKey)).Return(secondBytes, nil)
+
+		api.On("GetChannel", channelID).Return(&model.Channel{Id: channelID, Type: model.ChannelTypeOpen}, nil)
+		api.On("GetChannelStats", channelID).Return(&model.ChannelStats{ChannelId: channelID, MemberCount: 0}, nil).Twice()
+		api.On("KVSetWithOptions", mock.Anything, mock.Anything, mock.AnythingOfType("model.PluginKVSetOptions")).Return(true, nil).Once()
+		api.On("CreatePost", mock.AnythingOfType("*model.Post")).Return(&model.Post{Id: "closingpost"}, nil).Once()
+		api.On("GetChannelStats", channelID).Return(&model.ChannelStats{ChannelId: channelID, MemberCount: 1}, nil)
+		api.On("GetUsersInChannel", channelID, model.ChannelSortByUsername, 0, emptyChannelScanPageSize).
+			Return([]*model.User{{Id: "joineduser"}}, nil)
+
+		p.cleanupSubscriptionsInEmptiedChannel(channelID)
+
+		api.AssertNumberOfCalls(t, "KVSetWithOptions", 1)
+		api.AssertNumberOfCalls(t, "CreatePost", 1)
+	})
+
+	t.Run("keeps subscriptions while a human member remains", func(t *testing.T) {
+		api, p := setup(t, []ChannelSubscription{newSub("sub1______________________", "Bugs", channelID)})
+
+		api.On("GetChannel", channelID).Return(&model.Channel{Id: channelID, Type: model.ChannelTypePrivate}, nil)
+		api.On("GetChannelStats", channelID).Return(&model.ChannelStats{ChannelId: channelID, MemberCount: 1}, nil)
+		api.On("GetUsersInChannel", channelID, model.ChannelSortByUsername, 0, emptyChannelScanPageSize).
+			Return([]*model.User{{Id: "user1"}}, nil)
+
+		p.cleanupSubscriptionsInEmptiedChannel(channelID)
+
+		api.AssertNotCalled(t, "KVSetWithOptions", mock.Anything, mock.Anything, mock.Anything)
+		api.AssertNotCalled(t, "CreatePost", mock.Anything)
+	})
+
+	t.Run("does nothing for channels without subscriptions", func(t *testing.T) {
+		api, p := setup(t, []ChannelSubscription{newSub("sub1______________________", "Bugs", otherChannelID)})
+
+		p.cleanupSubscriptionsInEmptiedChannel(channelID)
+
+		api.AssertNotCalled(t, "GetChannel", mock.Anything)
+		api.AssertNotCalled(t, "GetChannelStats", mock.Anything)
+	})
+
+	t.Run("leaves DM/GM channels to the connection-based cleanup", func(t *testing.T) {
+		api, p := setup(t, []ChannelSubscription{newSub("sub1______________________", "Bugs", channelID)})
+
+		api.On("GetChannel", channelID).Return(&model.Channel{Id: channelID, Type: model.ChannelTypeGroup}, nil)
+
+		p.cleanupSubscriptionsInEmptiedChannel(channelID)
+
+		api.AssertNotCalled(t, "GetChannelStats", mock.Anything)
+		api.AssertNotCalled(t, "KVSetWithOptions", mock.Anything, mock.Anything, mock.Anything)
+	})
 }
 
 func TestCleanupDMSubscriptionsOnDisconnect(t *testing.T) {

@@ -1263,30 +1263,6 @@ func getIssueCustomFieldValue(issue *jira.Issue, key string) StringSet {
 	return nil
 }
 
-func (p *Plugin) getIssueDataForCloudWebhook(instance Instance, issueKey string) (*jira.Issue, error) {
-	ci, ok := instance.(*cloudInstance)
-	if !ok {
-		return nil, errors.Errorf("must be a Jira cloud instance, is %s", instance.Common().Type)
-	}
-
-	jiraClient, err := ci.getClientForBot()
-	if err != nil {
-		return nil, err
-	}
-
-	issue, resp, err := jiraClient.Issue.Get(issueKey, nil)
-	if err != nil {
-		switch {
-		case resp == nil:
-			return nil, errors.WithMessage(userFriendlyJiraError(nil, err), "request to Jira failed")
-		case resp.StatusCode == http.StatusNotFound || resp.StatusCode == http.StatusUnauthorized:
-			return nil, errors.New(`we couldn't find the issue key, or the cloud "bot" client does not have the appropriate permissions to view the issue`)
-		}
-	}
-
-	return issue, nil
-}
-
 func getIssueFieldValue(issue *jira.Issue, key string) StringSet {
 	if issue == nil || issue.Fields == nil {
 		return NewStringSet()
@@ -1353,7 +1329,7 @@ func getIssueFieldValue(issue *jira.Issue, key string) StringSet {
 	return NewStringSet()
 }
 
-func (p *Plugin) getIssueAsSlackAttachment(instance Instance, connection *Connection, issueKey string, showActions bool) ([]*model.SlackAttachment, error) {
+func (p *Plugin) getIssueAsSlackAttachment(instance Instance, connection *Connection, issueKey string, showActions bool) ([]*model.MessageAttachment, error) {
 	client, err := instance.GetClient(connection)
 	if err != nil {
 		return nil, err
@@ -1637,19 +1613,14 @@ func (p *Plugin) GetIssueByKey(instanceID, mattermostUserID types.ID, issueKey s
 	return issue, nil
 }
 
-func (p *Plugin) GetIssueDataWithAPIToken(issueID, instanceID string) (*jira.Issue, error) {
-	client := &http.Client{}
-	req, err := http.NewRequest(http.MethodGet, fmt.Sprintf("%s/rest/api/2/issue/%s", instanceID, issueID), nil)
+func (p *Plugin) GetIssueDataWithAPIToken(issueID string, instance Instance) (*jira.Issue, error) {
+	client := p.instanceHTTPClient(instance, 0)
+	req, err := http.NewRequest(http.MethodGet, fmt.Sprintf("%s/rest/api/2/issue/%s", instance.GetJiraBaseURL(), issueID), nil)
 	if err != nil {
 		return nil, errors.Wrapf(err, "failed to create http request for fetching issue data. IssueID: %s", issueID)
 	}
 
-	err = p.SetAdminAPITokenRequestHeader(req)
-	if err != nil {
-		return nil, err
-	}
-
-	resp, err := client.Do(req)
+	resp, err := p.doAdminAPITokenRequest(client, req, instance)
 	if err != nil {
 		return nil, errors.Wrapf(err, "failed to get issue data. IssueID: %s", issueID)
 	}
@@ -1682,25 +1653,22 @@ func (p *Plugin) GetIssueDataWithAPIToken(issueID, instanceID string) (*jira.Iss
 // GetWatchersWithAPIToken fetches the watcher list for an issue using the
 // admin API token configured in plugin settings. This serves as a fallback
 // when none of the issue's Creator, Assignee, or Reporter have connected
-// Jira accounts. Works with both Jira Cloud (email + API token) and
-// Server/Data Center (username + password/PAT) via HTTP Basic auth.
+// Jira accounts, or when their token is rejected. Works with both Jira Cloud (email + API token via HTTP
+// Basic auth) and Server/Data Center (PAT via HTTP Bearer auth).
 func (p *Plugin) GetWatchersWithAPIToken(issueKeyOrID string, instance Instance) (*jira.Watches, error) {
+	isCloud := instance.Common().IsCloudInstance()
 	apiVersion := "2"
-	if instance.Common().IsCloudInstance() {
+	if isCloud {
 		apiVersion = "3"
 	}
 
-	httpClient := &http.Client{Timeout: 30 * time.Second}
-	req, err := http.NewRequest(http.MethodGet, fmt.Sprintf("%s/rest/api/%s/issue/%s/watchers", instance.GetURL(), apiVersion, issueKeyOrID), nil)
+	httpClient := p.instanceHTTPClient(instance, 30*time.Second)
+	req, err := http.NewRequest(http.MethodGet, fmt.Sprintf("%s/rest/api/%s/issue/%s/watchers", instance.GetJiraBaseURL(), apiVersion, issueKeyOrID), nil)
 	if err != nil {
 		return nil, errors.Wrapf(err, "failed to create HTTP request for fetching watchers. Issue: %s", issueKeyOrID)
 	}
 
-	if err = p.SetAdminAPITokenRequestHeader(req); err != nil {
-		return nil, err
-	}
-
-	resp, err := httpClient.Do(req)
+	resp, err := p.doAdminAPITokenRequest(httpClient, req, instance)
 	if err != nil {
 		return nil, errors.Wrapf(err, "failed to fetch watchers. Issue: %s", issueKeyOrID)
 	}
@@ -1718,7 +1686,14 @@ func (p *Plugin) GetWatchersWithAPIToken(issueKeyOrID string, instance Instance)
 	case http.StatusOK:
 	case http.StatusNotFound:
 		return nil, errors.Errorf("issue does not exist or admin does not have permission to view watchers. StatusCode: %d, Issue: %s", resp.StatusCode, issueKeyOrID)
-	case http.StatusForbidden:
+	case http.StatusUnauthorized, http.StatusForbidden:
+		// Log the auth rejection reason (never the token) to help diagnose cases like
+		// expired/invalid credentials, CAPTCHA challenges, or missing project permissions.
+		p.client.Log.Debug("Admin API token request for watchers was rejected",
+			"statusCode", resp.StatusCode,
+			"seraphLoginReason", resp.Header.Get("X-Seraph-LoginReason"),
+			"isCloud", isCloud,
+			"issue", issueKeyOrID)
 		return nil, errors.Errorf("admin does not have permission to view watchers. StatusCode: %d, Issue: %s", resp.StatusCode, issueKeyOrID)
 	default:
 		return nil, errors.Errorf("unexpected status code when fetching watchers. StatusCode: %d, Issue: %s", resp.StatusCode, issueKeyOrID)
@@ -1757,32 +1732,19 @@ func (p *Plugin) checkIssueWatchers(wh *webhook, instanceID types.ID) {
 		return
 	}
 	if client == nil {
-		if p.getConfig().AdminAPIToken == "" {
-			p.errorf("no connected user found and no admin API token configured for instanceID %v", instanceID)
-			return
-		}
-
-		instance, loadErr := p.instanceStore.LoadInstance(instanceID)
-		if loadErr != nil {
-			p.errorf("error loading instance for admin-token watcher lookup, instanceID %v, err: %v", instanceID, loadErr)
-			return
-		}
-
-		issueRef := wh.Issue.ID
-		if wh.Issue.Key != "" {
-			issueRef = wh.Issue.Key
-		}
 		p.client.Log.Info("No connected users found for watcher lookup, falling back to admin API token",
-			"instanceID", instanceID.String(), "issue", issueRef)
-
-		lookupSource = "admin_api_token"
-		watchers, err = p.GetWatchersWithAPIToken(issueRef, instance)
-		if err != nil {
-			p.errorf("error while getting watchers with admin API token for issue %v, err: %v", issueRef, err)
-			return
-		}
+			"instanceID", instanceID.String(), "issue_id", wh.Issue.ID)
 	} else {
 		watchers, err = client.GetWatchers(instanceID.String(), wh.Issue.ID, connection)
+		if err != nil {
+			p.client.Log.Warn("Watcher lookup with connected user's token failed, falling back to admin API token",
+				"instanceID", instanceID.String(), "issue_id", wh.Issue.ID, "mattermost_user_id", connection.MattermostUserID.String(),
+				"status_code", StatusCode(err), "error", err.Error())
+		}
+	}
+	if watchers == nil {
+		lookupSource = "admin_api_token"
+		watchers, err = p.getWatchersWithAdminAPIToken(wh, instanceID)
 		if err != nil {
 			p.errorf("error while getting watchers for the issue id %v, err: %v", wh.Issue.ID, err)
 			return
@@ -1827,6 +1789,22 @@ func (p *Plugin) checkIssueWatchers(wh *webhook, instanceID types.ID) {
 
 		wh.notifications = append(wh.notifications, whUserNotification)
 	}
+}
+
+func (p *Plugin) getWatchersWithAdminAPIToken(wh *webhook, instanceID types.ID) (*jira.Watches, error) {
+	instance, err := p.instanceStore.LoadInstance(instanceID)
+	if err != nil {
+		return nil, errors.Wrap(err, "failed to load instance for admin API token watcher lookup")
+	}
+	if !p.hasAdminAPIToken(instance) {
+		return nil, errors.New("no usable connected user token and no admin API token configured")
+	}
+
+	issueRef := wh.Issue.ID
+	if wh.Issue.Key != "" {
+		issueRef = wh.Issue.Key
+	}
+	return p.GetWatchersWithAPIToken(issueRef, instance)
 }
 
 func (p *Plugin) applyReporterNotification(wh *webhook, instanceID types.ID, reporter *jira.User) {
@@ -1971,19 +1949,15 @@ type ProjectSearchResponse struct {
 	Values     jira.ProjectList `json:"values"`
 }
 
-func (p *Plugin) GetProjectListWithAPIToken(instanceID string) (*jira.ProjectList, error) {
-	client := &http.Client{}
-	req, err := http.NewRequest(http.MethodGet, fmt.Sprintf("%s/rest/api/3/project/search", instanceID), nil)
+func (p *Plugin) GetProjectListWithAPIToken(instance Instance) (*jira.ProjectList, error) {
+	instanceID := instance.GetID().String()
+	client := p.instanceHTTPClient(instance, 0)
+	req, err := http.NewRequest(http.MethodGet, fmt.Sprintf("%s/rest/api/3/project/search", instance.GetJiraBaseURL()), nil)
 	if err != nil {
 		return nil, errors.Wrapf(err, "failed to create HTTP request for fetching project list data. InstanceID: %s", instanceID)
 	}
 
-	err = p.SetAdminAPITokenRequestHeader(req)
-	if err != nil {
-		return nil, err
-	}
-
-	resp, err := client.Do(req)
+	resp, err := p.doAdminAPITokenRequest(client, req, instance)
 	if err != nil {
 		return nil, errors.Wrapf(err, "failed to fetch project list data. InstanceID: %s", instanceID)
 	}
