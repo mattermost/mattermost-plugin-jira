@@ -28,17 +28,18 @@ const (
 
 type mapUsersStore struct {
 	*mockUserStoreForTokenExpiry
-	users []*User
-	err   error
+	users      []*User
+	unreadable int
+	err        error
 }
 
-func (s *mapUsersStore) MapUsers(f func(*User) error) error {
+func (s *mapUsersStore) MapUsers(f func(*User) error) (int, error) {
 	for _, user := range s.users {
 		if err := f(user); err != nil {
-			return err
+			return s.unreadable, err
 		}
 	}
-	return s.err
+	return s.unreadable, s.err
 }
 
 func expectMarkerCleared(api *plugintest.API) {
@@ -229,6 +230,33 @@ func TestMigrateAwayFromConnect(t *testing.T) {
 		}, nil).Once()
 		api.On("KVSetWithOptions", mock.AnythingOfType("string"), []byte("1"), mock.Anything).Return(true, (*model.AppError)(nil)).Once()
 		api.On("LogWarn", "Failed to list users for the Connect migration", mock.Anything, mock.Anything, mock.Anything, mock.Anything).Return().Once()
+		expectMarkerCleared(api)
+
+		instances := NewInstances()
+		instances.Set(&InstanceCommon{InstanceID: connectTestInstanceID, Type: CloudOAuthInstanceType})
+		p.migrateAwayFromConnect(instances)
+
+		api.AssertExpectations(t)
+		instanceStore.AssertExpectations(t)
+	})
+
+	t.Run("user migration is retried when some user records can't be read", func(t *testing.T) {
+		api := &plugintest.API{}
+		instanceStore := &mockInstanceStore{}
+		userStore := &mapUsersStore{mockUserStoreForTokenExpiry: &mockUserStoreForTokenExpiry{}, unreadable: 1}
+		p := newConnectTestPlugin(api, userStore, instanceStore)
+		p.updateConfig(func(conf *config) {
+			conf.AdminAPIToken = "token"
+			conf.AdminEmail = "admin@example.com"
+		})
+
+		instanceStore.On("LoadInstance", connectTestInstanceID).Return(&cloudOAuthInstance{
+			InstanceCommon: &InstanceCommon{InstanceID: connectTestInstanceID, Type: CloudOAuthInstanceType},
+			JiraBaseURL:    connectTestJiraURL,
+		}, nil).Once()
+		api.On("KVSetWithOptions", mock.AnythingOfType("string"), []byte("1"), mock.Anything).Return(true, (*model.AppError)(nil)).Once()
+		api.On("LogWarn", "Failed to list users for the Connect migration", "instance", connectTestJiraURL,
+			"error", "could not read 1 user record(s)").Return().Once()
 		expectMarkerCleared(api)
 
 		instances := NewInstances()
