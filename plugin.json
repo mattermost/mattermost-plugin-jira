@@ -6,6 +6,37 @@
     "support_url": "https://github.com/mattermost/mattermost-plugin-jira/issues",
     "icon_path": "assets/icon.svg",
     "min_server_version": "12.0.0",
+    "protocol_version": 2,
+    "runtime": "native",
+    "permissions": {
+        "api_scopes": [
+            "bots:write",
+            "channels:read",
+            "channels:write",
+            "commands:write",
+            "config:own",
+            "config:site",
+            "dialogs:write",
+            "files:read",
+            "files:write",
+            "kv:own",
+            "permissions:read",
+            "posts:read",
+            "posts:write",
+            "teams:read",
+            "users:read",
+            "websocket:write"
+        ],
+        "database_tier": "none"
+    },
+    "hooks": [
+        "OnConfigurationChange",
+        "OnDeactivate",
+        "ExecuteCommand",
+        "DeliverEvent",
+        "GenerateSupportData",
+        "ServeHTTP"
+    ],
     "server": {
         "executables": {
             "darwin-amd64": "server/dist/plugin-darwin-amd64",
