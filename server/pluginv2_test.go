@@ -5,6 +5,7 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"io"
 	"log/slog"
 	"net"
@@ -18,6 +19,8 @@ import (
 	"google.golang.org/grpc"
 
 	"github.com/mattermost/mattermost/server/public/model"
+	"github.com/mattermost/mattermost/server/public/plugin/plugintest"
+	"github.com/mattermost/mattermost/server/public/pluginapi"
 	sdk "github.com/mattermost/mattermost/server/public/pluginv2"
 	pb "github.com/mattermost/mattermost/server/public/pluginv2/proto/v2"
 	sdktest "github.com/mattermost/mattermost/server/public/pluginv2/testing"
@@ -132,8 +135,8 @@ func TestPluginV2_Startup_Hooks_Command_And_HTTP(t *testing.T) {
 	require.NotNil(t, cmdResp)
 
 	evResp, err := cli.DeliverEvent(context.Background(), &sdk.DeliverEventRequest{
-		EventID: "ev-1", EventType: "user_has_left_channel", OrderingKey: "chan-1",
-		PayloadJSON: []byte(`{"channel_id":"chan-1","user_id":"user-1"}`),
+		EventID: "ev-1", EventType: "UserHasLeftChannel", OrderingKey: "chan-1",
+		PayloadJSON: []byte(`{"channel_member":{"channel_id":"chan-1","user_id":"user-1"},"actor":null}`),
 	})
 	require.NoError(t, err)
 	require.True(t, evResp.Ack)
@@ -173,4 +176,54 @@ func TestPluginV2_Startup_Hooks_Command_And_HTTP(t *testing.T) {
 	require.NoError(t, adapter.OnShutdown(context.Background()))
 	cancel()
 	require.NoError(t, <-errCh)
+}
+
+func TestPluginV2_DeliverEvent(t *testing.T) {
+	const channelID = "directchannelaaaaaaaaaaaaa"
+
+	setup := func(t *testing.T) (*pluginV2Adapter, *plugintest.API) {
+		api := &plugintest.API{}
+		a := newPluginV2Adapter()
+		a.plugin.SetAPI(api)
+		a.plugin.client = pluginapi.NewClient(api, a.plugin.Driver)
+		a.plugin.instanceStore = a.plugin.getMockInstanceStoreKV(1)
+		t.Cleanup(func() { api.AssertExpectations(t) })
+		return a, api
+	}
+
+	t.Run("a member leaving starts the subscription cleanup of that channel", func(t *testing.T) {
+		a, api := setup(t)
+		subs, err := json.Marshal(withExistingChannelSubscriptions([]ChannelSubscription{{
+			ID: "sub1", ChannelID: channelID, Filters: SubscriptionFilters{Events: NewStringSet("jira:issue_created")},
+		}}))
+		require.NoError(t, err)
+		api.On("KVGet", testSubKey).Return(subs, nil)
+		// The cleanup stops at a direct channel, so GetChannel shows that it got the right ID.
+		api.On("GetChannel", channelID).Return(&model.Channel{Id: channelID, Type: model.ChannelTypeDirect}, nil).Once()
+
+		payload, err := json.Marshal(map[string]any{
+			"channel_member": &model.ChannelMember{ChannelId: channelID, UserId: "user-1"},
+			"actor":          &model.User{Id: "admin-1"},
+		})
+		require.NoError(t, err)
+		resp, err := a.DeliverEvent(context.Background(), &sdk.DeliverEventRequest{EventType: "UserHasLeftChannel", PayloadJSON: payload})
+		require.NoError(t, err)
+		require.True(t, resp.Ack, resp.ErrorMessage)
+	})
+
+	for name, tc := range map[string]struct {
+		eventType, payload string
+		ack                bool
+	}{
+		"missing member":   {"UserHasLeftChannel", `{"channel_member":null,"actor":null}`, false},
+		"malformed":        {"UserHasLeftChannel", `{`, false},
+		"other event type": {"UserHasJoinedChannel", `{}`, true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			a, _ := setup(t)
+			resp, err := a.DeliverEvent(context.Background(), &sdk.DeliverEventRequest{EventType: tc.eventType, PayloadJSON: []byte(tc.payload)})
+			require.NoError(t, err)
+			require.Equal(t, tc.ack, resp.Ack)
+		})
+	}
 }

@@ -11,7 +11,7 @@ require (
 	github.com/jarcoal/httpmock v1.0.8
 	github.com/mattermost-community/mattermost-plugin-autolink v1.4.1-0.20241105205450-79c240cde7d6
 	github.com/mattermost/mattermost/server/public v0.6.1
-	github.com/mattermost/mattermost/server/public/pluginv2 v0.0.0-20261222010610-378bc314ad7b
+	github.com/mattermost/mattermost/server/public/pluginv2 v0.0.0-20261222164109-9ed6e25257d8
 	github.com/pkg/errors v0.9.1
 	github.com/rudderlabs/analytics-go v3.3.3+incompatible
 	github.com/stretchr/testify v1.12.1

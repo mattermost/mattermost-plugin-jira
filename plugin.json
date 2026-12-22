@@ -31,14 +31,14 @@
         ],
         "declared_command_triggers": [
             "jira"
-        ],
-        "database_tier": "none"
+        ]
     },
     "hooks": [
         "OnConfigurationChange",
         "OnDeactivate",
         "ExecuteCommand",
         "DeliverEvent",
+        "UserHasLeftChannel",
         "GenerateSupportData",
         "ServeHTTP"
     ],
