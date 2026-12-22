@@ -21,11 +21,16 @@
             "files:write",
             "kv:own",
             "permissions:read",
+            "plugins:read",
+            "plugins:write",
             "posts:read",
             "posts:write",
             "teams:read",
             "users:read",
             "websocket:write"
+        ],
+        "declared_command_triggers": [
+            "jira"
         ],
         "database_tier": "none"
     },

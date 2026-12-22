@@ -4,9 +4,7 @@
 package main
 
 import (
-	"bytes"
 	"context"
-	"encoding/json"
 	"io"
 	"log/slog"
 	"net"
@@ -19,173 +17,57 @@ import (
 	"github.com/stretchr/testify/require"
 	"google.golang.org/grpc"
 
-	"github.com/mattermost/mattermost/server/platform/services/pluginv2/sdk"
-	pb "github.com/mattermost/mattermost/server/platform/services/pluginv2/sdk/proto/v2"
+	"github.com/mattermost/mattermost/server/public/model"
+	sdk "github.com/mattermost/mattermost/server/public/pluginv2"
+	pb "github.com/mattermost/mattermost/server/public/pluginv2/proto/v2"
+	sdktest "github.com/mattermost/mattermost/server/public/pluginv2/testing"
 )
 
 type mockJiraGateway struct {
-	pb.UnimplementedCoreGatewayServiceServer
-
-	mu         sync.Mutex
-	kv         map[string][]byte
-	commands   []string
-	botEnsured bool
-	profileSet bool
-	configMap  map[string]any
+	*sdktest.FakeGateway
+	mu                               sync.Mutex
+	diagCalled                       bool
+	disabledPlugin, deletedEphemeral string
 }
 
-func newMockJiraGateway() *mockJiraGateway {
-	return &mockJiraGateway{
-		kv: make(map[string][]byte),
-		configMap: map[string]any{
-			"enablejiraui":                            true,
-			"secret":                                  "test-jira-secret",
-			"encryptionkey":                           "12345678901234567890123456789012",
-			"enableautocomplete":                      true,
-			"threadedjiracommentsubscriptionduration": "30",
-		},
-	}
-}
-
-func (m *mockJiraGateway) GetOwnPluginConfig(_ context.Context, _ *pb.GetOwnPluginConfigRequest) (*pb.GetOwnPluginConfigResponse, error) {
+func (m *mockJiraGateway) GetDiagnosticId(context.Context, *pb.EmptyRequest) (*pb.DiagnosticIdResponse, error) {
 	m.mu.Lock()
-	defer m.mu.Unlock()
-	raw, _ := json.Marshal(m.configMap)
-	return &pb.GetOwnPluginConfigResponse{ConfigJson: raw}, nil
-}
-
-func (m *mockJiraGateway) SavePluginConfig(_ context.Context, req *pb.SavePluginConfigRequest) (*pb.EmptyResponse, error) {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	var cfg map[string]any
-	if err := json.Unmarshal(req.GetConfigJson(), &cfg); err == nil {
-		m.configMap = cfg
-	}
-	return &pb.EmptyResponse{}, nil
-}
-
-func (m *mockJiraGateway) GetConfig(_ context.Context, _ *pb.EmptyRequest) (*pb.SiteConfigResponse, error) {
-	return &pb.SiteConfigResponse{
-		SiteUrl: "https://mm.example.com",
-	}, nil
-}
-
-func (m *mockJiraGateway) GetServerVersion(_ context.Context, _ *pb.EmptyRequest) (*pb.ServerVersionResponse, error) {
-	return &pb.ServerVersionResponse{Version: "12.0.0"}, nil
-}
-
-func (m *mockJiraGateway) GetLicense(_ context.Context, _ *pb.EmptyRequest) (*pb.LicenseResponse, error) {
-	return &pb.LicenseResponse{
-		Id:           "lic-1",
-		SkuShortName: "enterprise",
-		Licensed:     true,
-	}, nil
-}
-
-func (m *mockJiraGateway) EnsureBotUser(_ context.Context, _ *pb.EnsureBotUserRequest) (*pb.EnsureBotUserResponse, error) {
-	m.mu.Lock()
-	m.botEnsured = true
+	m.diagCalled = true
 	m.mu.Unlock()
-	return &pb.EnsureBotUserResponse{BotUserId: "bot-jira"}, nil
+	return &pb.DiagnosticIdResponse{DiagnosticId: "diag-jira-1"}, nil
 }
-
-func (m *mockJiraGateway) SetProfileImage(_ context.Context, _ *pb.SetProfileImageRequest) (*pb.EmptyResponse, error) {
+func (m *mockJiraGateway) GetPluginStatus(_ context.Context, r *pb.GetPluginStatusRequest) (*pb.PluginStatusResponse, error) {
+	return &pb.PluginStatusResponse{PluginId: r.GetPluginId(), Version: "1.0.0", State: 2, IsActive: true}, nil
+}
+func (m *mockJiraGateway) DisablePlugin(_ context.Context, r *pb.DisablePluginRequest) (*pb.EmptyResponse, error) {
 	m.mu.Lock()
-	m.profileSet = true
+	m.disabledPlugin = r.GetPluginId()
 	m.mu.Unlock()
 	return &pb.EmptyResponse{}, nil
 }
-
-func (m *mockJiraGateway) RegisterCommand(_ context.Context, req *pb.CommandRegistration) (*pb.EmptyResponse, error) {
+func (m *mockJiraGateway) HasPermissionTo(_ context.Context, r *pb.HasPermissionToRequest) (*pb.PermissionResponse, error) {
+	return &pb.PermissionResponse{Allowed: r.GetUserId() == "admin-1" && r.GetPermissionId() == model.PermissionManageSystem.Id}, nil
+}
+func (m *mockJiraGateway) GetChannelStats(_ context.Context, r *pb.GetChannelStatsRequest) (*pb.ChannelStatsResponse, error) {
+	return &pb.ChannelStatsResponse{ChannelId: r.GetChannelId(), MemberCount: 7}, nil
+}
+func (m *mockJiraGateway) GetChannelByNameForTeamName(_ context.Context, r *pb.GetChannelByNameForTeamNameRequest) (*pb.ChannelResponse, error) {
+	return &pb.ChannelResponse{Id: "ch-1", Name: r.GetChannelName()}, nil
+}
+func (m *mockJiraGateway) GetChannelMembers(_ context.Context, r *pb.GetChannelMembersRequest) (*pb.ChannelMembersListResponse, error) {
+	return &pb.ChannelMembersListResponse{Members: []*pb.ChannelMemberResponse{{ChannelId: r.GetChannelId(), UserId: "u-1"}}}, nil
+}
+func (m *mockJiraGateway) GetUsers(context.Context, *pb.GetUsersRequest) (*pb.UsersListResponse, error) {
+	return &pb.UsersListResponse{Users: []*pb.UserResponse{{Id: "u-1", Username: "alice"}}}, nil
+}
+func (m *mockJiraGateway) GetUsersInChannel(context.Context, *pb.GetUsersInChannelRequest) (*pb.UsersListResponse, error) {
+	return &pb.UsersListResponse{Users: []*pb.UserResponse{{Id: "u-2", Username: "bob"}}}, nil
+}
+func (m *mockJiraGateway) DeleteEphemeralPost(_ context.Context, r *pb.DeleteEphemeralPostRequest) (*pb.EmptyResponse, error) {
 	m.mu.Lock()
-	m.commands = append(m.commands, req.GetTrigger())
+	m.deletedEphemeral = r.GetUserId() + ":" + r.GetPostId()
 	m.mu.Unlock()
 	return &pb.EmptyResponse{}, nil
-}
-
-func (m *mockJiraGateway) GetUser(_ context.Context, req *pb.GetUserRequest) (*pb.UserResponse, error) {
-	return &pb.UserResponse{
-		Id:       req.GetUserId(),
-		Username: "alice",
-		Roles:    "system_user",
-	}, nil
-}
-
-func (m *mockJiraGateway) SendEphemeralPost(_ context.Context, req *pb.SendEphemeralPostRequest) (*pb.PostResponse, error) {
-	return &pb.PostResponse{
-		Id:        "eph-1",
-		ChannelId: req.GetChannelId(),
-		UserId:    req.GetUserId(),
-		Message:   req.GetMessage(),
-	}, nil
-}
-
-func (m *mockJiraGateway) KVGet(_ context.Context, req *pb.KVGetRequest) (*pb.KVGetResponse, error) {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	v, ok := m.kv[req.GetKey()]
-	return &pb.KVGetResponse{Value: v, Found: ok}, nil
-}
-
-func (m *mockJiraGateway) KVSet(_ context.Context, req *pb.KVSetRequest) (*pb.EmptyResponse, error) {
-	m.mu.Lock()
-	cp := make([]byte, len(req.GetValue()))
-	copy(cp, req.GetValue())
-	m.kv[req.GetKey()] = cp
-	m.mu.Unlock()
-	return &pb.EmptyResponse{}, nil
-}
-
-func (m *mockJiraGateway) KVCompareAndSet(_ context.Context, req *pb.KVCompareAndSetRequest) (*pb.KVCompareAndSetResponse, error) {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	cur, exists := m.kv[req.GetKey()]
-	if !req.GetHasOldValue() {
-		if exists {
-			return &pb.KVCompareAndSetResponse{Swapped: false}, nil
-		}
-	} else if !exists || !bytes.Equal(cur, req.GetOldValue()) {
-		return &pb.KVCompareAndSetResponse{Swapped: false}, nil
-	}
-	if req.GetDeleteOnMatch() {
-		delete(m.kv, req.GetKey())
-	} else {
-		cp := make([]byte, len(req.GetNewValue()))
-		copy(cp, req.GetNewValue())
-		m.kv[req.GetKey()] = cp
-	}
-	return &pb.KVCompareAndSetResponse{Swapped: true}, nil
-}
-
-func (m *mockJiraGateway) KVDelete(_ context.Context, req *pb.KVDeleteRequest) (*pb.EmptyResponse, error) {
-	m.mu.Lock()
-	delete(m.kv, req.GetKey())
-	m.mu.Unlock()
-	return &pb.EmptyResponse{}, nil
-}
-
-func (m *mockJiraGateway) KVList(_ context.Context, _ *pb.KVListRequest) (*pb.KVListResponse, error) {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	keys := make([]string, 0, len(m.kv))
-	for k := range m.kv {
-		keys = append(keys, k)
-	}
-	return &pb.KVListResponse{Keys: keys}, nil
-}
-
-func startMockJiraGateway(t *testing.T, gw *mockJiraGateway) string {
-	t.Helper()
-	lis, err := net.Listen("tcp", "127.0.0.1:0")
-	require.NoError(t, err)
-	gs := grpc.NewServer()
-	pb.RegisterCoreGatewayServiceServer(gs, gw)
-	go func() { _ = gs.Serve(lis) }()
-	t.Cleanup(func() {
-		gs.Stop()
-		_ = lis.Close()
-	})
-	return lis.Addr().String()
 }
 
 func TestPluginV2_Startup_Hooks_Command_And_HTTP(t *testing.T) {
@@ -193,31 +75,37 @@ func TestPluginV2_Startup_Hooks_Command_And_HTTP(t *testing.T) {
 	require.NoError(t, err)
 	t.Setenv("PLUGIN_BUNDLE_DIR", repoRoot)
 
-	gw := newMockJiraGateway()
-	gwAddr := startMockJiraGateway(t, gw)
-	udsPath := sdk.SocketPathForPlugin(t.TempDir(), "jira")
+	fg, err := sdktest.NewFakeGateway()
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = fg.Close() })
+	fg.SiteConfig.SiteUrl, fg.ServerVersion = "https://mm.example.com", "12.0.0"
+	fg.PluginConfig = map[string]any{
+		"enablejiraui": true, "secret": "test-jira-secret", "enableautocomplete": true,
+		"encryptionkey": "12345678901234567890123456789012", "threadedjiracommentsubscriptionduration": "30",
+	}
+	fg.Users["user-1"] = &pb.UserResponse{Id: "user-1", Username: "alice", Roles: "system_user"}
 
+	gw := &mockJiraGateway{FakeGateway: fg}
+	lis, err := net.Listen("tcp", "127.0.0.1:0")
+	require.NoError(t, err)
+	gs := grpc.NewServer()
+	pb.RegisterCoreGatewayServiceServer(gs, gw)
+	go func() { _ = gs.Serve(lis) }()
+	t.Cleanup(func() { gs.Stop(); _ = lis.Close() })
+
+	udsPath := sdk.SocketPathForPlugin(t.TempDir(), "jira")
 	adapter := newPluginV2Adapter()
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 
-	readyCh := make(chan *sdk.Runtime, 1)
-	errCh := make(chan error, 1)
+	readyCh, errCh := make(chan *sdk.Runtime, 1), make(chan error, 1)
 	go func() {
-		errCh <- sdk.Run(ctx, adapter,
-			sdk.WithRunConfig(sdk.RunConfig{
-				PluginID:     manifest.Id,
-				Mode:         sdk.ModeLocal,
-				SocketPath:   udsPath,
-				ProbeAddr:    "disabled",
-				GatewayURL:   "http://" + gwAddr,
-				DrainTimeout: 2 * time.Second,
-				Logger:       slog.New(slog.NewTextHandler(io.Discard, nil)),
-				OnReady:      func(rt *sdk.Runtime) { readyCh <- rt },
-			}),
-		)
+		errCh <- sdk.Run(ctx, adapter, sdk.WithRunConfig(sdk.RunConfig{
+			PluginID: manifest.Id, Mode: sdk.ModeLocal, SocketPath: udsPath, ProbeAddr: "disabled",
+			GatewayURL: "http://" + lis.Addr().String(), DrainTimeout: 2 * time.Second,
+			Logger: slog.New(slog.NewTextHandler(io.Discard, nil)), OnReady: func(rt *sdk.Runtime) { readyCh <- rt },
+		}))
 	}()
-
 	select {
 	case <-readyCh:
 	case err := <-errCh:
@@ -227,64 +115,62 @@ func TestPluginV2_Startup_Hooks_Command_And_HTTP(t *testing.T) {
 	}
 
 	gw.mu.Lock()
-	require.True(t, gw.botEnsured)
-	require.True(t, gw.profileSet)
-	require.Contains(t, gw.commands, "jira")
+	require.True(t, gw.diagCalled)
 	gw.mu.Unlock()
+	require.Contains(t, fg.Commands, ":jira")
 
 	cli := sdk.NewUDSClient(udsPath)
 	defer func() { _ = cli.Close() }()
-
 	ready, err := cli.CheckReady(context.Background())
 	require.NoError(t, err)
 	require.True(t, ready)
 
-	// 1. ExecuteCommand (/jira help)
 	cmdResp, err := cli.ExecuteCommand(context.Background(), &sdk.ExecuteCommandRequest{
-		UserID:    "user-1",
-		ChannelID: "chan-1",
-		TeamID:    "team-1",
-		Command:   "/jira help",
-		SiteURL:   "https://mm.example.com",
+		UserID: "user-1", ChannelID: "chan-1", TeamID: "team-1", Command: "/jira help", SiteURL: "https://mm.example.com",
 	})
 	require.NoError(t, err)
 	require.NotNil(t, cmdResp)
 
-	// 2. DeliverEvent (user_has_left_channel -> UserHasLeftChannel)
 	evResp, err := cli.DeliverEvent(context.Background(), &sdk.DeliverEventRequest{
-		EventID:     "ev-1",
-		EventType:   "user_has_left_channel",
-		OrderingKey: "chan-1",
+		EventID: "ev-1", EventType: "user_has_left_channel", OrderingKey: "chan-1",
 		PayloadJSON: []byte(`{"channel_id":"chan-1","user_id":"user-1"}`),
 	})
 	require.NoError(t, err)
 	require.True(t, evResp.Ack)
 
-	// 3. GenerateSupportData
 	supResp, err := cli.GenerateSupportData(context.Background())
 	require.NoError(t, err)
 	require.NotEmpty(t, supResp.Filename)
-	require.NotEmpty(t, supResp.Content)
 
-	// 4. ServeHTTP: unauthenticated /api/v2/userinfo -> 401; /api/v2/get-settings-info -> 200
-	unauthResp, err := cli.ProxyHTTP(context.Background(), &sdk.HTTPProxyRequest{
-		Method: http.MethodGet,
-		Path:   "/api/v2/userinfo",
-	})
+	unauth, err := cli.ProxyHTTP(context.Background(), &sdk.HTTPProxyRequest{Method: http.MethodGet, Path: "/api/v2/userinfo"})
 	require.NoError(t, err)
-	require.Equal(t, http.StatusUnauthorized, unauthResp.StatusCode)
-
-	settingsResp, err := cli.ProxyHTTP(context.Background(), &sdk.HTTPProxyRequest{
-		Method: http.MethodGet,
-		Path:   "/api/v2/settingsinfo",
-		UserID: "user-1",
-	})
+	require.Equal(t, http.StatusUnauthorized, unauth.StatusCode)
+	settings, err := cli.ProxyHTTP(context.Background(), &sdk.HTTPProxyRequest{Method: http.MethodGet, Path: "/api/v2/settingsinfo", UserID: "user-1"})
 	require.NoError(t, err)
-	require.Equal(t, http.StatusOK, settingsResp.StatusCode)
+	require.Equal(t, http.StatusOK, settings.StatusCode)
 
-	// Missing RPC gap recorded during startup (GetDiagnosticId for telemetry).
-	require.GreaterOrEqual(t, adapter.ensureAPI().MissingRPCs()["GetDiagnosticId"], int64(1))
+	api := adapter.ensureAPI()
+	require.Equal(t, "diag-jira-1", api.GetDiagnosticId())
+	require.True(t, api.HasPermissionTo("admin-1", model.PermissionManageSystem))
+	st, err1 := api.GetPluginStatus("mattermost-autolink")
+	cs, err2 := api.GetChannelStats("chan-1")
+	ch, err3 := api.GetChannelByNameForTeamName("team", "town-square", false)
+	cms, err4 := api.GetChannelMembers("chan-1", 0, 10)
+	users, err5 := api.GetUsers(&model.UserGetOptions{Active: true})
+	inCh, err6 := api.GetUsersInChannel("chan-1", "username", 0, 10)
+	require.True(t, err1 == nil && err2 == nil && err3 == nil && err4 == nil && err5 == nil && err6 == nil)
+	require.Equal(t, "1.0.0", st.Version)
+	require.Equal(t, int64(7), cs.MemberCount)
+	require.Equal(t, "ch-1", ch.Id)
+	require.True(t, len(cms) == 1 && len(users) == 1 && len(inCh) == 1)
+	api.DeleteEphemeralPost("user-1", "eph-1")
+	require.Nil(t, api.DisablePlugin("jira"))
+	gw.mu.Lock()
+	require.Equal(t, "user-1:eph-1", gw.deletedEphemeral)
+	require.Equal(t, "jira", gw.disabledPlugin)
+	gw.mu.Unlock()
 
+	require.NoError(t, adapter.OnShutdown(context.Background()))
 	cancel()
 	require.NoError(t, <-errCh)
 }

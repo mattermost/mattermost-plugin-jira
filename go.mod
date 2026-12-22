@@ -2,8 +2,6 @@ module github.com/mattermost/mattermost-plugin-jira
 
 go 1.26.10
 
-replace github.com/mattermost/mattermost/server/platform/services/pluginv2/sdk => ../mattermost/server/platform/services/pluginv2/sdk
-
 require (
 	github.com/andygrunwald/go-jira v1.16.0
 	github.com/blang/semver/v4 v4.0.0
@@ -12,8 +10,8 @@ require (
 	github.com/hashicorp/go-multierror v1.1.1
 	github.com/jarcoal/httpmock v1.0.8
 	github.com/mattermost-community/mattermost-plugin-autolink v1.4.1-0.20241105205450-79c240cde7d6
-	github.com/mattermost/mattermost/server/platform/services/pluginv2/sdk v0.0.0-00010101000000-000000000000
 	github.com/mattermost/mattermost/server/public v0.6.1
+	github.com/mattermost/mattermost/server/public/pluginv2 v0.0.0-20261222010610-378bc314ad7b
 	github.com/pkg/errors v0.9.1
 	github.com/rudderlabs/analytics-go v3.3.3+incompatible
 	github.com/stretchr/testify v1.12.1
@@ -31,7 +29,7 @@ require (
 	github.com/fatih/color v1.19.0 // indirect
 	github.com/fatih/structs v1.1.0 // indirect
 	github.com/francoispqt/gojay v1.2.13 // indirect
-	github.com/fsnotify/fsnotify v1.9.0 // indirect
+	github.com/fsnotify/fsnotify v1.10.1 // indirect
 	github.com/go-asn1-ber/asn1-ber v1.5.8 // indirect
 	github.com/goccy/go-yaml v1.19.2 // indirect
 	github.com/golang-jwt/jwt/v4 v4.5.2 // indirect
