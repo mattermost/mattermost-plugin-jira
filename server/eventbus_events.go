@@ -287,7 +287,14 @@ func mapJiraWebhook(jwh *JiraWebhook) []mappedEvent {
 
 	switch jwh.WebhookEvent {
 	case issueCreated:
-		return []mappedEvent{{name: eventIssueCreated, fields: events.Fields{}}}
+		mapped := []mappedEvent{{name: eventIssueCreated, fields: events.Fields{}}}
+		if jwh.Issue.Fields != nil {
+			if jiraUserID(jwh.Issue.Fields.Assignee) != "" {
+				mapped = append(mapped, mappedEvent{name: eventIssueAssigned, fields: events.Fields{}})
+			}
+			mapped = append(mapped, labeledEvents(jwh.Issue.Fields.Labels)...)
+		}
+		return mapped
 	case issueDeleted:
 		return []mappedEvent{{name: eventIssueDeleted, fields: events.Fields{}}}
 	case issueUpdated:
@@ -299,6 +306,12 @@ func mapJiraWebhook(jwh *JiraWebhook) []mappedEvent {
 	for _, item := range jwh.ChangeLog.Items {
 		from, to := item.FromString, item.ToString
 		switch strings.ToLower(item.Field) {
+		case assigneeField:
+			if item.To != "" || to != "" {
+				mapped = append(mapped, mappedEvent{name: eventIssueAssigned, fields: events.Fields{}})
+			}
+		case labelsField:
+			mapped = append(mapped, labeledEvents(addedLabels(from, to))...)
 		case statusField:
 			fields := events.Fields{}
 			setText(fields, "from_status", from)
@@ -321,6 +334,31 @@ func mapJiraWebhook(jwh *JiraWebhook) []mappedEvent {
 		}
 	}
 	return mapped
+}
+
+// labeledEvents returns one issue_labeled event per label. Labels too long for an event value are
+// skipped rather than cut, since a cut label names a different label.
+func labeledEvents(labels []string) []mappedEvent {
+	var mapped []mappedEvent
+	for _, label := range labels {
+		if label == "" || utf8.RuneCountInString(label) > model.EventTextMaxRunes {
+			continue
+		}
+		mapped = append(mapped, mappedEvent{name: eventIssueLabeled, fields: events.Fields{"label": events.Text(label)}})
+	}
+	return mapped
+}
+
+// addedLabels compares the space-separated label lists of a labels changelog item.
+func addedLabels(from, to string) []string {
+	previous := strings.Fields(from)
+	var added []string
+	for _, label := range strings.Fields(to) {
+		if !slices.Contains(previous, label) && !slices.Contains(added, label) {
+			added = append(added, label)
+		}
+	}
+	return added
 }
 
 // webhookCommentEvent returns the comment event of a webhook, or "" when it isn't about a

@@ -149,14 +149,16 @@ func TestEmitWebhookEventsFullPayloads(t *testing.T) {
 			p, _, rec := newEmittingPlugin(t, externalConfig{SecurityLevelEmptyForJiraSubscriptions: true})
 			p.emitWebhookEvents(parseFixture(t, tc.fixture), testInstanceURL, testDeliveryID)
 
-			emits := rec.emitted()
-			require.Len(t, emits, len(tc.expected))
-			for _, e := range emits {
-				require.Contains(t, tc.expected, e.name)
-				assert.Equal(t, tc.expected[e.name], texts(e.payload))
+			seen := map[string]bool{}
+			for _, e := range rec.emitted() {
 				assert.Nil(t, e.opts, "webhook events have no origin user")
 				requireValidPayload(t, rec, e)
+				if expected, ok := tc.expected[e.name]; ok {
+					seen[e.name] = true
+					assert.Equal(t, expected, texts(e.payload))
+				}
 			}
+			require.Len(t, seen, len(tc.expected))
 		})
 	}
 }
@@ -167,7 +169,11 @@ func TestMapJiraWebhookEvents(t *testing.T) {
 		expected []string
 		extra    map[string]any
 	}{
-		{fixture: "webhook-issue-created.json", expected: []string{eventIssueCreated}},
+		{fixture: "webhook-issue-created.json", expected: []string{eventIssueCreated, eventIssueLabeled}, extra: map[string]any{"label": "test-label"}},
+		{fixture: "webhook-cloud-issue-created-many-fields.json", expected: []string{eventIssueCreated, eventIssueAssigned, eventIssueLabeled, eventIssueLabeled}},
+		{fixture: "webhook-issue-updated-labels.json", expected: []string{eventIssueLabeled}, extra: map[string]any{"label": "sad"}},
+		{fixture: "webhook-issue-updated-assigned.json", expected: []string{eventIssueAssigned}},
+		{fixture: "webhook-issue-updated-assigned-on-server.json", expected: []string{eventIssueAssigned}, extra: map[string]any{"assignee_jira_id": "admin"}},
 		{fixture: "webhook-issue-deleted.json", expected: []string{eventIssueDeleted}},
 		{fixture: "webhook-issue-updated-resolved.json", expected: []string{eventIssueResolved, eventIssueTransitioned},
 			extra: map[string]any{"resolution": "Done", "from_status": "In Progress", "to_status": "Done"}},
@@ -187,6 +193,8 @@ func TestMapJiraWebhookEvents(t *testing.T) {
 		{fixture: "webhook-server-old-issue-updated-no-event-type-commented.json", expected: []string{eventIssueCommentCreated}},
 		{fixture: "webhook-server-old-issue-updated-no-event-type-comment-edited.json", expected: []string{eventIssueCommentUpdated}},
 		// Changes without a bus event.
+		{fixture: "webhook-issue-updated-assigned-nobody.json"},
+		{fixture: "webhook-server-issue-updated-many-fields.json"},
 		{fixture: "webhook-issue-updated-sprint.json"},
 		{fixture: "webhook-issue-updated-rank.json"},
 		{fixture: "webhook-issue-updated-renamed.json"},
@@ -260,7 +268,8 @@ func TestEmitWebhookEventsSecuredContent(t *testing.T) {
 		p.emitWebhookEvents(jwh, testInstanceURL, "")
 
 		emits := rec.emitted()
-		require.Len(t, emits, 1)
+		require.Len(t, emits, 2)
+		assert.Equal(t, eventIssueCreated, emits[0].name)
 		assert.True(t, emits[0].payload["secured"].Bool)
 		assert.Equal(t, "Staff only", emits[0].payload["security_level"].Text)
 		requireValidPayload(t, rec, emits[0])
@@ -305,18 +314,54 @@ func TestEmitWebhookEventsLimits(t *testing.T) {
 	p, _, rec := newEmittingPlugin(t, externalConfig{SecurityLevelEmptyForJiraSubscriptions: true})
 	jwh := parseFixture(t, "webhook-issue-created.json")
 	jwh.Issue.Fields.Summary = strings.Repeat("ü", 200)
-	jwh.Issue.Fields.Labels = []string{strings.Repeat("a", 60), strings.Repeat("b", 60), strings.Repeat("c", 10)}
+	jwh.Issue.Fields.Labels = []string{strings.Repeat("a", 60), strings.Repeat("b", 60), strings.Repeat("c", 10), strings.Repeat("d", 200)}
 	jwh.JiraBaseURL = "https://jira.example.com/" + strings.Repeat("x", 120)
 	p.emitWebhookEvents(jwh, testInstanceURL, "")
 
 	emits := rec.emitted()
-	require.Len(t, emits, 1)
+	var labeled []string
+	for _, e := range emits[1:] {
+		require.Equal(t, eventIssueLabeled, e.name)
+		labeled = append(labeled, e.payload["label"].Text)
+		requireValidPayload(t, rec, e)
+	}
+	assert.Equal(t, []string{strings.Repeat("a", 60), strings.Repeat("b", 60), strings.Repeat("c", 10)}, labeled,
+		"a label too long for an event is skipped rather than cut")
 	payload := emits[0].payload
 	assert.Equal(t, strings.Repeat("ü", 127)+"…", payload["summary"].Text)
 	assert.Equal(t, strings.Repeat("a", 60)+", "+strings.Repeat("b", 60), payload["labels"].Text)
 	assert.NotContains(t, payload, "url", "an oversized URL is dropped rather than cut")
 	assert.NotContains(t, payload, "project_url")
 	requireValidPayload(t, rec, emits[0])
+}
+
+func TestEmitDerivedEvents(t *testing.T) {
+	p, _, rec := newEmittingPlugin(t, externalConfig{SecurityLevelEmptyForJiraSubscriptions: true})
+	jwh := parseFixture(t, "webhook-issue-updated-labels.json")
+	jwh.ChangeLog.Items = append(jwh.ChangeLog.Items, jwh.ChangeLog.Items[0])
+	jwh.ChangeLog.Items[1].Field, jwh.ChangeLog.Items[1].To, jwh.ChangeLog.Items[1].ToString = "assignee", cloudJiraUserID, "Sample User"
+	jwh.Issue.Fields.Assignee = &jira.User{AccountID: cloudJiraUserID, DisplayName: "Sample User"}
+	jwh.ChangeLog.Items[0].ToString = "sad test-label urgent"
+	p.emitWebhookEvents(jwh, testInstanceURL, "")
+
+	emits := rec.emitted()
+	require.Len(t, emits, 3)
+	assert.Equal(t, eventIssueLabeled, emits[0].name)
+	assert.Equal(t, "sad", emits[0].payload["label"].Text)
+	assert.Equal(t, eventIssueLabeled, emits[1].name)
+	assert.Equal(t, "urgent", emits[1].payload["label"].Text)
+	assert.Equal(t, eventIssueAssigned, emits[2].name)
+	assert.Equal(t, testMattermostUserID, emits[2].payload["assignee_user_id"].Text)
+	assert.NotContains(t, emits[2].payload, "label")
+	for _, e := range emits {
+		requireValidPayload(t, rec, e)
+	}
+}
+
+func TestAddedLabels(t *testing.T) {
+	assert.Equal(t, []string{"sad"}, addedLabels("bad test-label", "sad test-label"))
+	assert.Equal(t, []string{"a", "b"}, addedLabels("", "a b a"))
+	assert.Empty(t, addedLabels("a b", "a"))
 }
 
 func TestJoinWhole(t *testing.T) {
