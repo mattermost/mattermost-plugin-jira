@@ -121,9 +121,9 @@ type TeamList struct {
 }
 
 // eventBusTrustedPlugins returns the valid, distinct plugin IDs of EventBusTrustedPluginIds.
-func (ec externalConfig) eventBusTrustedPlugins() []string {
+func (c externalConfig) eventBusTrustedPlugins() []string {
 	var trusted []string
-	for _, id := range strings.FieldsFunc(ec.EventBusTrustedPluginIds, func(r rune) bool {
+	for _, id := range strings.FieldsFunc(c.EventBusTrustedPluginIds, func(r rune) bool {
 		return r == ',' || unicode.IsSpace(r)
 	}) {
 		if model.IsValidPluginId(id) && !slices.Contains(trusted, id) {
@@ -133,8 +133,8 @@ func (ec externalConfig) eventBusTrustedPlugins() []string {
 	return trusted
 }
 
-func (ec externalConfig) isEventBusTrustedPlugin(pluginID string) bool {
-	return pluginID != "" && slices.Contains(ec.eventBusTrustedPlugins(), pluginID)
+func (c externalConfig) isEventBusTrustedPlugin(pluginID string) bool {
+	return pluginID != "" && slices.Contains(c.eventBusTrustedPlugins(), pluginID)
 }
 
 const defaultMaxAttachmentSize = types.ByteSize(100 * 1024 * 1024) // 100Mb
