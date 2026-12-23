@@ -276,23 +276,30 @@ var busEvents = []busEventDef{
 type mappedEvent struct {
 	name   string
 	fields events.Fields
+	// originID is set for events an action can cause, see markAutomation.
+	originID string
 }
 
 // mapJiraWebhook translates a Jira webhook into bus events. Updates are read from the raw
 // changelog, so one webhook can cause several events.
 func mapJiraWebhook(jwh *JiraWebhook) []mappedEvent {
+	issueKey := jwh.Issue.Key
 	if name := webhookCommentEvent(jwh); name != "" {
-		return []mappedEvent{{name: name, fields: events.Fields{}}}
+		m := mappedEvent{name: name, fields: events.Fields{}}
+		if name == eventIssueCommentCreated && jwh.Comment.ID != "" {
+			m.originID = commentOrigin(jwh.Comment.ID)
+		}
+		return []mappedEvent{m}
 	}
 
 	switch jwh.WebhookEvent {
 	case issueCreated:
-		mapped := []mappedEvent{{name: eventIssueCreated, fields: events.Fields{}}}
+		mapped := []mappedEvent{{name: eventIssueCreated, fields: events.Fields{}, originID: issueOrigin(issueKey)}}
 		if jwh.Issue.Fields != nil {
-			if jiraUserID(jwh.Issue.Fields.Assignee) != "" {
-				mapped = append(mapped, mappedEvent{name: eventIssueAssigned, fields: events.Fields{}})
+			if assigned, ok := assignedEvent(jwh); ok {
+				mapped = append(mapped, assigned)
 			}
-			mapped = append(mapped, labeledEvents(jwh.Issue.Fields.Labels)...)
+			mapped = append(mapped, labeledEvents(issueKey, jwh.Issue.Fields.Labels)...)
 		}
 		return mapped
 	case issueDeleted:
@@ -307,24 +314,29 @@ func mapJiraWebhook(jwh *JiraWebhook) []mappedEvent {
 		from, to := item.FromString, item.ToString
 		switch strings.ToLower(item.Field) {
 		case assigneeField:
-			if item.To != "" || to != "" {
+			if item.To == "" && to == "" {
+				continue
+			}
+			if assigned, ok := assignedEvent(jwh); ok {
+				mapped = append(mapped, assigned)
+			} else {
 				mapped = append(mapped, mappedEvent{name: eventIssueAssigned, fields: events.Fields{}})
 			}
 		case labelsField:
-			mapped = append(mapped, labeledEvents(addedLabels(from, to))...)
+			mapped = append(mapped, labeledEvents(issueKey, addedLabels(from, to))...)
 		case statusField:
 			fields := events.Fields{}
 			setText(fields, "from_status", from)
 			setText(fields, "to_status", to)
-			mapped = append(mapped, mappedEvent{name: eventIssueTransitioned, fields: fields})
+			mapped = append(mapped, mappedEvent{name: eventIssueTransitioned, fields: fields, originID: issueOrigin(issueKey)})
 		case resolutionField:
 			switch {
 			case from == "" && to != "":
-				mapped = append(mapped, mappedEvent{name: eventIssueResolved, fields: events.Fields{}})
+				mapped = append(mapped, mappedEvent{name: eventIssueResolved, fields: events.Fields{}, originID: issueOrigin(issueKey)})
 			case from != "" && to == "":
 				mapped = append(mapped, mappedEvent{name: eventIssueReopened, fields: events.Fields{
 					"previous_resolution": events.Text(from),
-				}})
+				}, originID: issueOrigin(issueKey)})
 			}
 		case priorityField:
 			fields := events.Fields{}
@@ -336,15 +348,32 @@ func mapJiraWebhook(jwh *JiraWebhook) []mappedEvent {
 	return mapped
 }
 
+// assignedEvent returns issue_assigned for the issue's current assignee. The origin uses the
+// assignee on the issue, not the changelog, because Jira Server's changelog has user keys.
+func assignedEvent(jwh *JiraWebhook) (mappedEvent, bool) {
+	if jwh.Issue.Fields == nil {
+		return mappedEvent{}, false
+	}
+	assignee := jiraUserID(jwh.Issue.Fields.Assignee)
+	if assignee == "" {
+		return mappedEvent{}, false
+	}
+	return mappedEvent{name: eventIssueAssigned, fields: events.Fields{}, originID: assigneeOrigin(jwh.Issue.Key, assignee)}, true
+}
+
 // labeledEvents returns one issue_labeled event per label. Labels too long for an event value are
 // skipped rather than cut, since a cut label names a different label.
-func labeledEvents(labels []string) []mappedEvent {
+func labeledEvents(issueKey string, labels []string) []mappedEvent {
 	var mapped []mappedEvent
 	for _, label := range labels {
 		if label == "" || utf8.RuneCountInString(label) > model.EventTextMaxRunes {
 			continue
 		}
-		mapped = append(mapped, mappedEvent{name: eventIssueLabeled, fields: events.Fields{"label": events.Text(label)}})
+		mapped = append(mapped, mappedEvent{
+			name:     eventIssueLabeled,
+			fields:   events.Fields{"label": events.Text(label)},
+			originID: labelOrigin(issueKey, label),
+		})
 	}
 	return mapped
 }
@@ -429,7 +458,7 @@ func (p *Plugin) emitWebhookEvents(jwh *JiraWebhook, instanceID types.ID, delive
 		}
 		payload := maps.Clone(base)
 		maps.Copy(payload, m.fields)
-		payload["from_automation"] = events.Bool(false)
+		payload["from_automation"] = events.Bool(m.originID != "" && p.isAutomationEcho(m.name, instanceID, m.originID))
 		p.emitRootEvent(m.name, payload, "")
 	}
 }

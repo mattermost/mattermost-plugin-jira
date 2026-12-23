@@ -72,6 +72,7 @@ func requireValidPayload(t *testing.T, rec *busRecorder, e emittedEvent) {
 func newEmittingPlugin(t *testing.T, ec externalConfig) (*Plugin, *plugintest.API, *busRecorder) {
 	t.Helper()
 	p, api := newBusTestPlugin(t, ec)
+	expectKV(api)
 	p.userStore = busUserStore{ids: map[string]types.ID{cloudJiraUserID: types.ID(testMattermostUserID)}}
 	rec := expectEventBus(api)
 	expectEmits(api, rec, nil).Maybe()

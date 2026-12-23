@@ -796,7 +796,13 @@ func (p *Plugin) createIssueAction(identity *actionIdentity, in actions.Fields) 
 		if err != nil {
 			return nil, err
 		}
-		return p.reloadIssueResults(identity, created.Key)
+		issue, err := identity.client.GetIssue(created.Key, nil)
+		if err != nil {
+			p.markCreatedIssue(identity.instance.GetID(), created.Key, &fields)
+			return nil, err
+		}
+		p.markCreatedIssue(identity.instance.GetID(), issue.Key, issue.Fields)
+		return issueResults(identity, issue, p.newActionUserResolver(identity)), nil
 	}
 
 	if appErr = p.checkActingUserCanPost(where, identity, postID, channelID); appErr != nil {
@@ -824,6 +830,7 @@ func (p *Plugin) createIssueAction(identity *actionIdentity, in actions.Fields) 
 		}
 		return nil, sharedOperationError(where, status, err)
 	}
+	p.markCreatedIssue(identity.instance.GetID(), created.Key, created.Fields)
 	return issueResults(identity, created, p.newActionUserResolver(identity)), nil
 }
 
@@ -862,6 +869,7 @@ func (p *Plugin) addIssueCommentAction(identity *actionIdentity, in actions.Fiel
 		}
 		return nil, err
 	}
+	p.markAutomation(identity.instance.GetID(), commentOrigin(added.ID), eventIssueCommentCreated)
 	return commentResults(identity, issueKey, added, p.newActionUserResolver(identity)), nil
 }
 
@@ -896,6 +904,7 @@ func (p *Plugin) attachPostToIssueAction(identity *actionIdentity, in actions.Fi
 	if err != nil {
 		return nil, sharedOperationError(where, status, err)
 	}
+	p.markAutomation(identity.instance.GetID(), commentOrigin(added.ID), eventIssueCommentCreated)
 	return commentResults(identity, issueKey, added, p.newActionUserResolver(identity)), nil
 }
 
@@ -926,9 +935,11 @@ func (p *Plugin) assignIssueAction(identity *actionIdentity, in actions.Fields) 
 	if err := p.checkServiceAccountIssue(where, identity, issueKey); err != nil {
 		return nil, err
 	}
-	if _, err := assignIssueWithClient(identity.client, issueKey, search, assignee); err != nil {
+	assigned, err := assignIssueWithClient(identity.client, issueKey, search, assignee)
+	if err != nil {
 		return nil, err
 	}
+	p.markAutomation(identity.instance.GetID(), assigneeOrigin(issueKey, jiraUserID(assigned)), eventIssueAssigned)
 	return p.reloadIssueResults(identity, issueKey)
 }
 
@@ -963,6 +974,7 @@ func (p *Plugin) transitionIssueAction(identity *actionIdentity, in actions.Fiel
 	if _, err := transitionIssueWithClient(identity.client, issueKey, toStatus); err != nil {
 		return nil, err
 	}
+	p.markAutomation(identity.instance.GetID(), issueOrigin(issueKey), eventIssueTransitioned, eventIssueResolved, eventIssueReopened)
 	return p.reloadIssueResults(identity, issueKey)
 }
 

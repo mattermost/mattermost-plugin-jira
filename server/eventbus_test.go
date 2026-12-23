@@ -20,6 +20,49 @@ import (
 
 const testTrustedPlugin = "com.mattermost.weave"
 
+// memKV is an in-memory plugin KV store with the expiry of each key.
+type memKV struct {
+	mu       sync.Mutex
+	values   map[string][]byte
+	expiries map[string]int64
+	gets     int
+}
+
+func expectKV(api *plugintest.API) *memKV {
+	kv := &memKV{values: map[string][]byte{}, expiries: map[string]int64{}}
+	api.On("KVGet", mock.AnythingOfType("string")).Return(func(key string) ([]byte, *model.AppError) {
+		kv.mu.Lock()
+		defer kv.mu.Unlock()
+		kv.gets++
+		return kv.values[key], nil
+	}).Maybe()
+	api.On("KVSetWithOptions", mock.AnythingOfType("string"), mock.Anything, mock.Anything).Return(
+		func(key string, value []byte, options model.PluginKVSetOptions) (bool, *model.AppError) {
+			kv.mu.Lock()
+			defer kv.mu.Unlock()
+			kv.values[key] = value
+			kv.expiries[key] = options.ExpireInSeconds
+			return true, nil
+		}).Maybe()
+	return kv
+}
+
+func (kv *memKV) keys() []string {
+	kv.mu.Lock()
+	defer kv.mu.Unlock()
+	keys := make([]string, 0, len(kv.values))
+	for key := range kv.values {
+		keys = append(keys, key)
+	}
+	return keys
+}
+
+func (kv *memKV) getCount() int {
+	kv.mu.Lock()
+	defer kv.mu.Unlock()
+	return kv.gets
+}
+
 // stubLogs accepts log calls with any number of key-value arguments.
 func stubLogs(api *plugintest.API) {
 	for _, level := range []string{"LogDebug", "LogInfo", "LogWarn", "LogError"} {

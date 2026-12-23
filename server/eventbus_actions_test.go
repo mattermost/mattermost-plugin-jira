@@ -184,6 +184,8 @@ type actionTest struct {
 	jira     *fakeJira
 	instance *staticClientInstance
 	users    *actionUserStore
+	kv       *memKV
+	rec      *busRecorder
 }
 
 func newActionTest(t *testing.T, ec externalConfig) *actionTest {
@@ -209,11 +211,12 @@ func newActionTest(t *testing.T, ec externalConfig) *actionTest {
 	users := &actionUserStore{users: map[types.ID]*User{}, connections: map[types.ID]*Connection{}}
 	p.userStore = users
 
-	expectEventBus(api)
+	kv := expectKV(api)
+	rec := expectEventBus(api)
 	p.startEventBus()
 	require.Equal(t, eventBusRegistered, p.eventBusStatus())
 
-	return &actionTest{p: p, api: api, jira: fj, instance: instance, users: users}
+	return &actionTest{p: p, api: api, jira: fj, instance: instance, users: users, kv: kv, rec: rec}
 }
 
 func (at *actionTest) connect(userID types.ID, jiraAccountID string) {
