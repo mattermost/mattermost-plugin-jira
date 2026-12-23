@@ -156,6 +156,22 @@
                 "help_text": "Comma separated list of team name and IDs to be used for filtering subscriptions\n**Note:** Teams provided here will be used across all configured Jira instances",
                 "placeholder": "[team-1-name](team-1-id),[team-2-name](team-2-id)",
                 "default": ""
+            },
+            {
+                "key": "EventBusTrustedPluginIds",
+                "display_name": "Plugin event bus: trusted plugins:",
+                "type": "text",
+                "help_text": "Comma-separated plugin IDs allowed to call Jira actions through the plugin event bus and, when **Default Subscription Security Level to Empty** is false, to receive Jira issue and subscription events. Leave empty to expose no actions.",
+                "placeholder": "",
+                "default": "com.mattermost.weave"
+            },
+            {
+                "key": "EventBusServiceUsername",
+                "display_name": "Plugin event bus: service user (Mattermost username):",
+                "type": "text",
+                "help_text": "Optional. Mattermost @username whose Jira connection runs actions called by trusted plugins when the acting user is a plugin bot or has not connected Jira. When empty, such calls are refused. Actions run with this account's Jira permissions.",
+                "placeholder": "",
+                "default": ""
             }
         ]
     }

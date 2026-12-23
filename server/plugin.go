@@ -14,11 +14,13 @@ import (
 	"net/url"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
 	textTemplate "text/template"
+	"unicode"
 
 	"github.com/andygrunwald/go-jira"
 	"github.com/gorilla/mux"
@@ -105,11 +107,34 @@ type externalConfig struct {
 	TeamIDs string `json:"teamids"`
 
 	TeamIDList []TeamList `json:"teamidlist"`
+
+	// Comma separated plugin IDs allowed to call actions, and to receive events when private content is enabled
+	EventBusTrustedPluginIds string `json:"eventbustrustedpluginids"`
+
+	// Mattermost username whose Jira connection runs actions for trusted plugins without a connected acting user
+	EventBusServiceUsername string `json:"eventbusserviceusername"`
 }
 
 type TeamList struct {
 	Name string `json:"name"`
 	ID   string `json:"id"`
+}
+
+// eventBusTrustedPlugins returns the valid, distinct plugin IDs of EventBusTrustedPluginIds.
+func (ec externalConfig) eventBusTrustedPlugins() []string {
+	var trusted []string
+	for _, id := range strings.FieldsFunc(ec.EventBusTrustedPluginIds, func(r rune) bool {
+		return r == ',' || unicode.IsSpace(r)
+	}) {
+		if model.IsValidPluginId(id) && !slices.Contains(trusted, id) {
+			trusted = append(trusted, id)
+		}
+	}
+	return trusted
+}
+
+func (ec externalConfig) isEventBusTrustedPlugin(pluginID string) bool {
+	return pluginID != "" && slices.Contains(ec.eventBusTrustedPlugins(), pluginID)
 }
 
 const defaultMaxAttachmentSize = types.ByteSize(100 * 1024 * 1024) // 100Mb
@@ -256,6 +281,8 @@ func (p *Plugin) OnConfigurationChange() error {
 	if ec.AdminEmail == model.FakeSetting {
 		ec.AdminEmail = prevExternal.AdminEmail
 	}
+
+	ec.EventBusServiceUsername = strings.TrimPrefix(strings.TrimSpace(ec.EventBusServiceUsername), "@")
 
 	// Default to 30 days if not set
 	if ec.ThreadedJiraCommentSubscriptionDuration == "" {
