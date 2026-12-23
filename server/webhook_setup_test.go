@@ -11,6 +11,7 @@ import (
 	"testing"
 
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/mock"
 	"github.com/stretchr/testify/require"
 
 	"github.com/mattermost/mattermost/server/public/model"
@@ -227,6 +228,32 @@ func TestEnsureWebhookForAdmin(t *testing.T) {
 	t.Run("unknown instance", func(t *testing.T) {
 		at := newActionTest(t, externalConfig{})
 		require.Error(t, at.p.ensureWebhookForAdmin(types.ID("https://unknown.example.com"), testActingUserID))
+	})
+}
+
+func TestEnsureWebhookForWizardUser(t *testing.T) {
+	t.Run("failure stays on the step and tells the admin why", func(t *testing.T) {
+		at := newActionTest(t, externalConfig{})
+		at.p.updateConfig(func(conf *config) { conf.botUserID = "botuser00000000000000000000" })
+		at.api.On("GetDirectChannel", testActingUserID, "botuser00000000000000000000").Return(&model.Channel{Id: testChannelID}, nil)
+		var notice *model.Post
+		at.api.On("SendEphemeralPost", testActingUserID, mock.Anything).Run(func(args mock.Arguments) {
+			notice = args.Get(1).(*model.Post).Clone()
+		}).Return(&model.Post{Id: "ephemeral"})
+
+		assert.Equal(t, stepWebhook, at.p.ensureWebhookForWizardUser(at.instance.GetID(), testActingUserID))
+		require.NotNil(t, notice)
+		assert.Equal(t, testChannelID, notice.ChannelId)
+		assert.Empty(t, notice.RootId, "a reply would be hidden with collapsed reply threads")
+		assert.Contains(t, notice.Message, "Couldn't create the webhook: "+errWebhookSetupNotConnected.Error())
+	})
+
+	t.Run("success moves on", func(t *testing.T) {
+		at := newActionTest(t, externalConfig{})
+		at.connect(testActingUserID, "jira-acting")
+		at.jira.on("GET", webhooksPath, http.StatusOK, `[]`)
+		at.jira.on("POST", webhooksPath, http.StatusCreated, `{"self":"https://jira/rest/webhooks/1.0/webhook/5"}`)
+		assert.Equal(t, stepWebhookDone, at.p.ensureWebhookForWizardUser(at.instance.GetID(), testActingUserID))
 	})
 }
 
