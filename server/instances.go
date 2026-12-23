@@ -265,7 +265,7 @@ func (p *Plugin) disconnectAllUsersFromInstance(instanceID types.ID) (UninstallC
 		if !user.ConnectedInstances.Contains(instanceID) {
 			return nil
 		}
-		if _, err := p.disconnectUser(instanceID, user); err != nil {
+		if _, err := p.disconnectUser(instanceID, user, false); err != nil {
 			p.infof("UninstallInstance: failed to disconnect user %q from instance %q: %v", user.MattermostUserID, instanceID, err)
 			cleanup.FailedDisconnects++
 		}

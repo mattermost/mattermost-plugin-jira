@@ -4,7 +4,19 @@
 package main
 
 import (
+	"maps"
+	"slices"
+	"strconv"
+	"strings"
+	"time"
+	"unicode/utf8"
+
+	jira "github.com/andygrunwald/go-jira"
+
 	"github.com/mattermost/mattermost/server/public/model"
+	"github.com/mattermost/mattermost/server/public/pluginapi/events"
+
+	"github.com/mattermost/mattermost-plugin-jira/server/utils/types"
 )
 
 const (
@@ -249,4 +261,406 @@ var busEvents = []busEventDef{
 	subscriptionEvent(eventSubscriptionCreated, "Subscription created", "A channel was subscribed to Jira events."),
 	subscriptionEvent(eventSubscriptionUpdated, "Subscription updated", "A channel subscription to Jira events was edited."),
 	subscriptionEvent(eventSubscriptionDeleted, "Subscription deleted", "A channel subscription to Jira events was deleted."),
+}
+
+// mappedEvent is a bus event a webhook causes, before the shared fields are added.
+type mappedEvent struct {
+	name   string
+	fields events.Fields
+}
+
+// mapJiraWebhook translates a Jira webhook into bus events. Updates are read from the raw
+// changelog, so one webhook can cause several events.
+func mapJiraWebhook(jwh *JiraWebhook) []mappedEvent {
+	if name := webhookCommentEvent(jwh); name != "" {
+		return []mappedEvent{{name: name, fields: events.Fields{}}}
+	}
+
+	switch jwh.WebhookEvent {
+	case issueCreated:
+		return []mappedEvent{{name: eventIssueCreated, fields: events.Fields{}}}
+	case issueDeleted:
+		return []mappedEvent{{name: eventIssueDeleted, fields: events.Fields{}}}
+	case issueUpdated:
+	default:
+		return nil
+	}
+
+	var mapped []mappedEvent
+	for _, item := range jwh.ChangeLog.Items {
+		from, to := item.FromString, item.ToString
+		switch strings.ToLower(item.Field) {
+		case statusField:
+			fields := events.Fields{}
+			setText(fields, "from_status", from)
+			setText(fields, "to_status", to)
+			mapped = append(mapped, mappedEvent{name: eventIssueTransitioned, fields: fields})
+		case resolutionField:
+			switch {
+			case from == "" && to != "":
+				mapped = append(mapped, mappedEvent{name: eventIssueResolved, fields: events.Fields{}})
+			case from != "" && to == "":
+				mapped = append(mapped, mappedEvent{name: eventIssueReopened, fields: events.Fields{
+					"previous_resolution": events.Text(from),
+				}})
+			}
+		case priorityField:
+			fields := events.Fields{}
+			setText(fields, "from_priority", from)
+			setText(fields, "to_priority", to)
+			mapped = append(mapped, mappedEvent{name: eventIssuePriorityChanged, fields: fields})
+		}
+	}
+	return mapped
+}
+
+// webhookCommentEvent returns the comment event of a webhook, or "" when it isn't about a
+// comment. It follows ParseWebhook: Jira Server reports comments as issue updates.
+func webhookCommentEvent(jwh *JiraWebhook) string {
+	switch jwh.WebhookEvent {
+	case commentCreated:
+		return eventIssueCommentCreated
+	case commentUpdated:
+		return eventIssueCommentUpdated
+	case commentDeleted:
+		return eventIssueCommentDeleted
+	case issueUpdated:
+	default:
+		return ""
+	}
+
+	switch jwh.IssueEventTypeName {
+	case "issue_commented":
+		return eventIssueCommentCreated
+	case "issue_comment_edited":
+		return eventIssueCommentUpdated
+	case "issue_comment_deleted":
+		return eventIssueCommentDeleted
+	case "issue_assigned", "issue_updated", "issue_generic", "issue_resolved", "issue_closed", "issue_work_started", "issue_reopened":
+		return ""
+	}
+	if len(jwh.ChangeLog.Items) > 0 || jwh.Comment.ID == "" {
+		return ""
+	}
+	if jwh.Comment.Updated == jwh.Comment.Created {
+		return eventIssueCommentCreated
+	}
+	return eventIssueCommentUpdated
+}
+
+func isCommentBusEvent(name string) bool {
+	return name == eventIssueCommentCreated || name == eventIssueCommentUpdated || name == eventIssueCommentDeleted
+}
+
+// emitWebhookEvents emits the bus events for a Jira webhook. It must stay cheap when the bus
+// isn't registered: nothing is mapped or looked up then.
+func (p *Plugin) emitWebhookEvents(jwh *JiraWebhook, instanceID types.ID, deliveryID string) {
+	if !p.eventBusReady() || jwh.Issue.Fields == nil {
+		return
+	}
+	mapped := mapJiraWebhook(jwh)
+	if len(mapped) == 0 {
+		return
+	}
+
+	conf := p.getConfig()
+	secured := getIssueFieldValue(&jwh.Issue, securityLevelField).Len() > 0
+	if secured && conf.SecurityLevelEmptyForJiraSubscriptions {
+		return
+	}
+
+	users := jiraUserResolver{p: p, instanceID: instanceID, ids: map[string]string{}}
+	base := p.webhookEnvelope(jwh, instanceID, deliveryID, secured, &users)
+	maps.Copy(base, issueEventFields(&jwh.Issue, conf.HideDecriptionComment, &users))
+
+	for _, m := range mapped {
+		if isCommentBusEvent(m.name) {
+			if jwh.Comment.Visibility.Value != "" && conf.SecurityLevelEmptyForJiraSubscriptions {
+				continue
+			}
+			maps.Copy(m.fields, commentEventFields(&jwh.Comment, conf.HideDecriptionComment, &users))
+		}
+		payload := maps.Clone(base)
+		maps.Copy(payload, m.fields)
+		payload["from_automation"] = events.Bool(false)
+		p.emitRootEvent(m.name, payload, "")
+	}
+}
+
+// jiraUserResolver looks up the Mattermost users connected to Jira accounts, once per account.
+type jiraUserResolver struct {
+	p          *Plugin
+	instanceID types.ID
+	ids        map[string]string
+}
+
+func (r *jiraUserResolver) userID(jiraID string) string {
+	if jiraID == "" {
+		return ""
+	}
+	if id, ok := r.ids[jiraID]; ok {
+		return id
+	}
+	id := ""
+	if mattermostUserID, err := r.p.userStore.LoadMattermostUserID(r.instanceID, jiraID); err == nil && model.IsValidId(mattermostUserID.String()) {
+		id = mattermostUserID.String()
+	}
+	r.ids[jiraID] = id
+	return id
+}
+
+// jiraUserID is how the plugin identifies a Jira user: the account ID on Cloud, the username on
+// Server and Data Center.
+func jiraUserID(user *jira.User) string {
+	if user == nil {
+		return ""
+	}
+	if user.AccountID != "" {
+		return user.AccountID
+	}
+	return user.Name
+}
+
+// setUserFields sets <prefix>_jira_id, <prefix>_name and <prefix>_user_id for a Jira user.
+func setUserFields(fields events.Fields, prefix string, user *jira.User, users *jiraUserResolver) {
+	jiraID := jiraUserID(user)
+	if jiraID == "" {
+		return
+	}
+	fields[prefix+"_jira_id"] = events.Text(jiraID)
+	setText(fields, prefix+"_name", user.DisplayName)
+	if users != nil {
+		setText(fields, prefix+"_user_id", users.userID(jiraID))
+	}
+}
+
+func (p *Plugin) webhookEnvelope(jwh *JiraWebhook, instanceID types.ID, deliveryID string, secured bool, users *jiraUserResolver) events.Fields {
+	issue := &jwh.Issue
+	baseURL := strings.TrimSuffix(jwh.JiraBaseURL, "/")
+	if baseURL == "" {
+		baseURL = strings.TrimSuffix(instanceID.String(), "/")
+	}
+
+	fields := events.Fields{
+		"instance_url": events.Text(instanceID.String()),
+		"secured":      events.Bool(secured),
+	}
+	project := issue.Fields.Project
+	setText(fields, "project_key", project.Key)
+	setInt(fields, "project_id", project.ID)
+	setText(fields, "project_name", project.Name)
+	if project.Key != "" {
+		fields["project_url"] = events.Text(baseURL + "/browse/" + project.Key)
+	}
+	if issue.Key != "" {
+		fields["url"] = events.Text(baseURL + "/browse/" + issue.Key)
+	}
+	if secured {
+		setText(fields, "security_level", issueSecurityLevelName(issue))
+	}
+
+	actor := &jwh.User
+	if jiraUserID(actor) == "" {
+		switch {
+		case jwh.Comment.UpdateAuthor.AccountID != "" || jwh.Comment.UpdateAuthor.Name != "":
+			actor = &jwh.Comment.UpdateAuthor
+		default:
+			actor = &jwh.Comment.Author
+		}
+	}
+	setUserFields(fields, "actor", actor, users)
+	fields["actor_is_app"] = events.Bool(actor.AccountType == "app")
+
+	if jwh.Timestamp > 0 {
+		fields["timestamp"] = events.Text(time.UnixMilli(jwh.Timestamp).UTC().Format(time.RFC3339))
+	}
+	setText(fields, "delivery_id", deliveryID)
+	return fields
+}
+
+// issueEventFields builds the issue fields shared by issue and comment events.
+func issueEventFields(issue *jira.Issue, hideText bool, users *jiraUserResolver) events.Fields {
+	f := issue.Fields
+	fields := events.Fields{}
+	setText(fields, "issue_key", issue.Key)
+	setInt(fields, "issue_id", issue.ID)
+	setText(fields, "issue_type", f.Type.Name)
+	setText(fields, "summary", excerpt(f.Summary, model.EventTextMaxRunes))
+	if !hideText {
+		setText(fields, "description", excerpt(f.Description, model.EventTextMaxRunes))
+	}
+	if f.Status != nil {
+		setText(fields, "status", f.Status.Name)
+		setText(fields, "status_category", f.Status.StatusCategory.Key)
+	}
+	if f.Priority != nil {
+		setText(fields, "priority", f.Priority.Name)
+	}
+	if f.Resolution != nil {
+		setText(fields, "resolution", f.Resolution.Name)
+	}
+	setText(fields, "labels", joinWhole(f.Labels, model.EventTextMaxRunes))
+	setText(fields, "components", joinWhole(componentNames(f.Components), model.EventTextMaxRunes))
+	setText(fields, "fix_versions", joinWhole(fixVersionNames(f.FixVersions), model.EventTextMaxRunes))
+	setUserFields(fields, "assignee", f.Assignee, users)
+	setUserFields(fields, "reporter", f.Reporter, users)
+	if f.Parent != nil {
+		setText(fields, "parent_key", f.Parent.Key)
+	}
+	if due := time.Time(f.Duedate); !due.IsZero() {
+		fields["due_date"] = events.Text(due.Format(time.DateOnly))
+	}
+	setTime(fields, "created_at", time.Time(f.Created))
+	setTime(fields, "updated_at", time.Time(f.Updated))
+	return fields
+}
+
+func commentEventFields(comment *jira.Comment, hideText bool, users *jiraUserResolver) events.Fields {
+	fields := events.Fields{}
+	setInt(fields, "comment_id", comment.ID)
+	if !hideText {
+		setText(fields, "comment", excerpt(comment.Body, model.EventTextMaxRunes))
+	}
+	setUserFields(fields, "comment_author", &comment.Author, users)
+	setText(fields, "comment_visibility", comment.Visibility.Value)
+	return fields
+}
+
+// issueSecurityLevelName returns the name of the issue's security level, when Jira sent it.
+func issueSecurityLevelName(issue *jira.Issue) string {
+	level, ok := issue.Fields.Unknowns.Value(securityLevelField)
+	if !ok {
+		return ""
+	}
+	if m, ok := level.(map[string]any); ok {
+		name, _ := m["name"].(string)
+		return name
+	}
+	return ""
+}
+
+func componentNames(components []*jira.Component) []string {
+	var names []string
+	for _, c := range components {
+		if c != nil {
+			names = append(names, c.Name)
+		}
+	}
+	return names
+}
+
+func fixVersionNames(versions []*jira.FixVersion) []string {
+	var names []string
+	for _, v := range versions {
+		if v != nil {
+			names = append(names, v.Name)
+		}
+	}
+	return names
+}
+
+// setText sets a text value unless it is empty, since unknown values are omitted.
+func setText(fields events.Fields, key, value string) {
+	if value != "" {
+		fields[key] = events.Text(value)
+	}
+}
+
+// setInt sets a numeric Jira ID, which Jira sends as a string, unless it is not a number.
+func setInt(fields events.Fields, key, value string) {
+	if n, err := strconv.ParseInt(value, 10, 64); err == nil {
+		fields[key] = events.Int(n)
+	}
+}
+
+func setTime(fields events.Fields, key string, t time.Time) {
+	if !t.IsZero() {
+		fields[key] = events.Text(t.UTC().Format(time.RFC3339))
+	}
+}
+
+// excerpt trims s and shortens it to at most limit runes, ending with … when cut.
+func excerpt(s string, limit int) string {
+	s = strings.TrimSpace(s)
+	if utf8.RuneCountInString(s) <= limit {
+		return s
+	}
+	runes := []rune(s)
+	return strings.TrimSpace(string(runes[:limit-1])) + "…"
+}
+
+// joinWhole joins items with commas, leaving out the items after the last one that fits in limit
+// runes, so no item is ever cut.
+func joinWhole(items []string, limit int) string {
+	var b strings.Builder
+	n := 0
+	for _, item := range items {
+		item = strings.TrimSpace(item)
+		if item == "" {
+			continue
+		}
+		size := utf8.RuneCountInString(item)
+		if n > 0 {
+			size += len(", ")
+		}
+		if n+size > limit {
+			break
+		}
+		if n > 0 {
+			b.WriteString(", ")
+		}
+		b.WriteString(item)
+		n += size
+	}
+	return b.String()
+}
+
+func sortedElems(set StringSet) []string {
+	elems := set.Elems()
+	slices.Sort(elems)
+	return elems
+}
+
+// emitAccountEvent emits account_connected or account_disconnected. originUserID is the user who
+// made the change, or empty when the plugin did, as when Jira rejected the user's credentials.
+func (p *Plugin) emitAccountEvent(name string, userID, instanceID types.ID, connection *Connection, originUserID string) {
+	if !model.IsValidId(userID.String()) || !p.eventBusReady() {
+		return
+	}
+	payload := events.Fields{
+		"user_id":      events.Text(userID.String()),
+		"instance_url": events.Text(instanceID.String()),
+	}
+	if connection != nil {
+		setText(payload, "jira_id", connection.JiraAccountID().String())
+		setText(payload, "jira_name", connection.DisplayName)
+	}
+	p.emitRootEvent(name, payload, originUserID)
+}
+
+// emitSubscriptionEvent emits a subscription event for a change userID made.
+func (p *Plugin) emitSubscriptionEvent(name string, sub *ChannelSubscription, instanceID types.ID, userID string) {
+	if sub == nil || !p.eventBusReady() {
+		return
+	}
+	payload := events.Fields{
+		"instance_url": events.Text(instanceID.String()),
+	}
+	setText(payload, "subscription_id", sub.ID)
+	setText(payload, "subscription_name", sub.Name)
+	if model.IsValidId(sub.ChannelID) {
+		payload["channel_id"] = events.Text(sub.ChannelID)
+		if channel, err := p.client.Channel.Get(sub.ChannelID); err == nil && model.IsValidId(channel.TeamId) {
+			payload["team_id"] = events.Text(channel.TeamId)
+		}
+	}
+	setText(payload, "projects", joinWhole(sortedElems(sub.Filters.Projects), model.EventTextMaxRunes))
+	setText(payload, "issue_types", joinWhole(sortedElems(sub.Filters.IssueTypes), model.EventTextMaxRunes))
+	setText(payload, "events", joinWhole(sortedElems(sub.Filters.Events), model.EventTextMaxRunes))
+	originUserID := ""
+	if model.IsValidId(userID) {
+		payload["changed_by_user_id"] = events.Text(userID)
+		originUserID = userID
+	}
+	p.emitRootEvent(name, payload, originUserID)
 }
