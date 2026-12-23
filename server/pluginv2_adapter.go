@@ -41,7 +41,7 @@ func (a *pluginV2Adapter) ensureAPI() *compatBridge {
 		if id == "" {
 			id = manifest.Id
 		}
-		a.api = &compatBridge{c: compat.New(a.Gateway()), pluginID: id, logger: a.Logger()}
+		a.api = &compatBridge{c: compat.New(a.Gateway()), pluginID: id, logger: a.Logger(), tokens: &actorTokens{}}
 		a.plugin.SetAPI(a.api)
 	}
 	return a.api
@@ -58,6 +58,8 @@ func (a *pluginV2Adapter) OnActivate(_ context.Context) error {
 func (a *pluginV2Adapter) OnDeactivate(_ context.Context) error { return a.plugin.OnDeactivate() }
 func (a *pluginV2Adapter) OnShutdown(_ context.Context) error   { return nil }
 func (a *pluginV2Adapter) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	end := a.ensureAPI().tokens.begin(r.Header.Get("Mattermost-User-Id"), r.Header.Get(sdk.ActorTokenHeader))
+	defer end()
 	a.plugin.ServeHTTP(&plugin.Context{}, w, r)
 }
 
@@ -119,6 +121,18 @@ type compatBridge struct {
 	c        *compat.API
 	pluginID string
 	logger   *slog.Logger
+	tokens   *actorTokens
+
+	// fileToken is set only on the copies that asUser returns.
+	fileToken string
+}
+
+// asUser returns a bridge that can read files as the user, also after the request ends.
+// Core accepts the token for 30 seconds.
+func (b *compatBridge) asUser(userID string) *compatBridge {
+	user := *b
+	user.fileToken = b.tokens.get(userID)
+	return &user
 }
 
 func (b *compatBridge) rpcCtx() (context.Context, context.CancelFunc) {
@@ -327,11 +341,13 @@ func (b *compatBridge) GetPost(postID string) (*model.Post, *model.AppError) {
 	return toModelPost(p), err
 }
 func (b *compatBridge) CreatePost(post *model.Post) (*model.Post, *model.AppError) {
-	created, err := b.c.CreatePost(&sdk.CreatePostRequest{
-		ChannelID: post.ChannelId, UserID: post.UserId, Message: post.Message, Type: post.Type,
-		RootID: post.RootId, FileIDs: post.FileIds, PropsJSON: marshalJSON(post.Props), CreateAt: post.CreateAt,
+	created, err := callGW(b, "CreatePost", func(ctx context.Context) (*sdk.Post, error) {
+		return b.c.Gateway().CreatePost(ctx, b.tokens.get(post.UserId), &sdk.CreatePostRequest{
+			ChannelID: post.ChannelId, UserID: post.UserId, Message: post.Message, Type: post.Type,
+			RootID: post.RootId, FileIDs: post.FileIds, PropsJSON: marshalJSON(post.Props), CreateAt: post.CreateAt,
+		})
 	})
-	return toModelPost(created), toAppErr("CreatePost", err)
+	return toModelPost(created), err
 }
 func (b *compatBridge) UpdatePost(post *model.Post) (*model.Post, *model.AppError) {
 	updated, err := callGW(b, "UpdatePost", func(ctx context.Context) (*sdk.Post, error) {
@@ -382,7 +398,7 @@ func (b *compatBridge) GetFileInfo(fileID string) (*model.FileInfo, *model.AppEr
 	return &model.FileInfo{Id: fi.ID, CreatorId: fi.UserID, PostId: fi.PostID, ChannelId: fi.ChannelID, Name: fi.Name, Extension: fi.Extension, Size: fi.Size, MimeType: fi.MimeType, CreateAt: fi.CreateAt}, nil
 }
 func (b *compatBridge) GetFile(fileID string) ([]byte, *model.AppError) {
-	return callGW(b, "GetFile", func(ctx context.Context) ([]byte, error) { return b.c.Gateway().GetFile(ctx, "", fileID, "") })
+	return callGW(b, "GetFile", func(ctx context.Context) ([]byte, error) { return b.c.Gateway().GetFile(ctx, b.fileToken, fileID, "") })
 }
 func (b *compatBridge) PublishWebSocketEvent(event string, payload map[string]any, broadcast *model.WebsocketBroadcast) {
 	req := &sdk.PublishWebSocketEventRequest{Event: event, PayloadJSON: marshalJSON(payload)}

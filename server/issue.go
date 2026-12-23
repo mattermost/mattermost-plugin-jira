@@ -22,6 +22,7 @@ import (
 	"github.com/pkg/errors"
 
 	"github.com/mattermost/mattermost/server/public/model"
+	"github.com/mattermost/mattermost/server/public/pluginapi"
 
 	"github.com/mattermost/mattermost-plugin-jira/server/utils"
 	"github.com/mattermost/mattermost-plugin-jira/server/utils/types"
@@ -476,10 +477,11 @@ func (p *Plugin) CreateIssue(in *InCreateIssue) (*jira.Issue, int, error) {
 	}
 
 	if post != nil && len(post.FileIds) > 0 {
+		mmClient := p.clientAs(in.mattermostUserID.String())
 		go func() {
 			conf := instance.Common().getConfig()
 			for _, fileID := range post.FileIds {
-				mattermostName, _, _, err := client.AddAttachment(*p.client, created.ID, fileID, conf.maxAttachmentSize)
+				mattermostName, _, _, err := client.AddAttachment(*mmClient, created.ID, fileID, conf.maxAttachmentSize)
 				if err != nil {
 					notifyOnFailedAttachment(instance, in.mattermostUserID.String(), created.Key, err, "file: %s", mattermostName)
 				}
@@ -1149,11 +1151,12 @@ func (p *Plugin) AttachCommentToIssue(in *InAttachCommentToIssue) (*jira.Comment
 		return nil, http.StatusInternalServerError, errors.WithMessage(err, "failed to attach the comment, postId: "+in.PostID)
 	}
 
+	mmClient := p.clientAs(in.mattermostUserID.String())
 	go func() {
 		conf := instance.Common().getConfig()
 		extraText := ""
 		for _, fileID := range post.FileIds {
-			mattermostName, jiraName, mime, e := client.AddAttachment(*p.client, in.IssueKey, fileID, conf.maxAttachmentSize)
+			mattermostName, jiraName, mime, e := client.AddAttachment(*mmClient, in.IssueKey, fileID, conf.maxAttachmentSize)
 			if e != nil {
 				notifyOnFailedAttachment(instance, in.mattermostUserID.String(), in.IssueKey, e, "file: %s", mattermostName)
 				continue
@@ -1199,6 +1202,14 @@ func (p *Plugin) AttachCommentToIssue(in *InAttachCommentToIssue) (*jira.Comment
 	}
 
 	return added, http.StatusOK, nil
+}
+
+// clientAs returns a client that can read the user's files after the request ends.
+func (p *Plugin) clientAs(mattermostUserID string) *pluginapi.Client {
+	if bridge, ok := p.API.(*compatBridge); ok {
+		return pluginapi.NewClient(bridge.asUser(mattermostUserID), p.Driver)
+	}
+	return p.client
 }
 
 func notifyOnFailedAttachment(instance Instance, mattermostUserID, issueKey string, err error, format string, args ...interface{}) {
