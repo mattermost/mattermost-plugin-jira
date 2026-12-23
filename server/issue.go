@@ -1141,8 +1141,8 @@ func (p *Plugin) AttachCommentToIssue(in *InAttachCommentToIssue) (*jira.Comment
 
 	added, err := client.AddComment(in.IssueKey, &jiraComment)
 	if err != nil {
-		if strings.Contains(err.Error(), "you do not have the permission to comment on this issue") {
-			return nil, http.StatusForbidden, errors.New("you do not have permission to create a comment in the selected Jira issue. Please choose another issue or contact your Jira admin")
+		if isCommentPermissionError(err) {
+			return nil, http.StatusForbidden, errCommentPermission
 		}
 
 		// The error was not a permissions error; it was unanticipated. Return it to the client.
@@ -1199,6 +1199,12 @@ func (p *Plugin) AttachCommentToIssue(in *InAttachCommentToIssue) (*jira.Comment
 	}
 
 	return added, http.StatusOK, nil
+}
+
+var errCommentPermission = errors.New("you do not have permission to create a comment in the selected Jira issue. Please choose another issue or contact your Jira admin")
+
+func isCommentPermissionError(err error) bool {
+	return strings.Contains(err.Error(), "you do not have the permission to comment on this issue")
 }
 
 func notifyOnFailedAttachment(instance Instance, mattermostUserID, issueKey string, err error, format string, args ...interface{}) {
@@ -1399,11 +1405,34 @@ func (p *Plugin) AssignIssue(instance Instance, mattermostUserID types.ID, issue
 		return errorMsg, nil
 	}
 
+	user, err := assignIssueWithClient(client, issueKey, userSearch, assignee)
+	var notice assignNotice
+	if errors.As(err, &notice) {
+		return notice.Error(), nil
+	}
+	if err != nil {
+		return "", err
+	}
+
+	permalink := fmt.Sprintf("%v/browse/%v", instance.GetJiraBaseURL(), issueKey)
+
+	msg := fmt.Sprintf("`%s` assigned to Jira issue [%s](%s)", user.DisplayName, issueKey, permalink)
+	return msg, nil
+}
+
+// assignNotice is an assign failure that the slash command replies with instead of reporting an error.
+type assignNotice struct {
+	RESTError
+}
+
+// assignIssueWithClient assigns the issue to assignee, or to the one assignable user matching userSearch
+// when assignee is nil.
+func assignIssueWithClient(client Client, issueKey, userSearch string, assignee *jira.User) (*jira.User, error) {
 	// check for valid issue key
-	_, err = client.GetIssue(issueKey, nil)
+	_, err := client.GetIssue(issueKey, nil)
 	if err != nil {
 		errorMsg := fmt.Sprintf("We couldn't find the issue key `%s`.  Please confirm the issue key and try again.", issueKey)
-		return errorMsg, nil
+		return nil, assignNotice{RESTError{errors.New(errorMsg), http.StatusNotFound}}
 	}
 
 	// Get list of assignable users
@@ -1413,16 +1442,16 @@ func (p *Plugin) AssignIssue(instance Instance, mattermostUserID types.ID, issue
 	} else {
 		jiraUsers, err = client.SearchUsersAssignableToIssue(issueKey, userSearch, 10)
 		if StatusCode(err) == http.StatusUnauthorized {
-			return "You do not have the appropriate permissions to perform this action. Please contact your Jira administrator.", nil
+			return nil, assignNotice{RESTError{errors.New("You do not have the appropriate permissions to perform this action. Please contact your Jira administrator."), http.StatusForbidden}}
 		}
 		if err != nil {
-			return "", err
+			return nil, err
 		}
 	}
 
 	// handle number of returned jira users
 	if len(jiraUsers) == 0 {
-		return "", fmt.Errorf("we couldn't find the assignee. Please use a Jira member and try again")
+		return nil, RESTError{fmt.Errorf("we couldn't find the assignee. Please use a Jira member and try again"), http.StatusNotFound}
 	}
 
 	if len(jiraUsers) > 1 {
@@ -1441,7 +1470,7 @@ func (p *Plugin) AssignIssue(instance Instance, mattermostUserID types.ID, issue
 			}
 			errorMsg += fmt.Sprintf("* %+v\n", name)
 		}
-		return "", errors.New(errorMsg)
+		return nil, RESTError{errors.New(errorMsg), http.StatusBadRequest}
 	}
 
 	// user is array of one object
@@ -1456,13 +1485,9 @@ func (p *Plugin) AssignIssue(instance Instance, mattermostUserID types.ID, issue
 	}
 
 	if err := client.UpdateAssignee(issueKey, &user); err != nil {
-		return "", err
+		return nil, err
 	}
-
-	permalink := fmt.Sprintf("%v/browse/%v", instance.GetJiraBaseURL(), issueKey)
-
-	msg := fmt.Sprintf("`%s` assigned to Jira issue [%s](%s)", user.DisplayName, issueKey, permalink)
-	return msg, nil
+	return &user, nil
 }
 
 type InTransitionIssue struct {
@@ -1479,42 +1504,7 @@ func (p *Plugin) TransitionIssue(in *InTransitionIssue) (string, error) {
 		return "", err
 	}
 
-	transitions, err := client.GetTransitions(in.IssueKey)
-	if err != nil {
-		return "", errors.New("we couldn't find the issue key. Please confirm the issue key and try again. You may not have permissions to access this issue")
-	}
-	if len(transitions) < 1 {
-		return "", errors.New("you do not have the appropriate permissions to perform this action. Please contact your Jira administrator")
-	}
-
-	var transition jira.Transition
-	matchingStates := []string{}
-	availableStates := []string{}
-
-	potentialState := strings.ToLower(strings.Join(strings.Fields(in.ToState), ""))
-	for _, t := range transitions {
-		validState := strings.ToLower(strings.Join(strings.Fields(t.To.Name), ""))
-		if strings.Contains(validState, potentialState) {
-			matchingStates = append(matchingStates, t.To.Name)
-			transition = t
-		}
-		availableStates = append(availableStates, t.To.Name)
-	}
-
-	switch len(matchingStates) {
-	case 0:
-		return "", errors.Errorf("%q is not a valid state. Please use one of: %q",
-			in.ToState, strings.Join(availableStates, ", "))
-
-	case 1:
-		// proceed
-
-	default:
-		return "", errors.Errorf("please be more specific, %q matched several states: %q",
-			in.ToState, strings.Join(matchingStates, ", "))
-	}
-
-	err = client.DoTransition(in.IssueKey, transition.ID)
+	transition, err := transitionIssueWithClient(client, in.IssueKey, in.ToState)
 	if err != nil {
 		return "", err
 	}
@@ -1546,6 +1536,50 @@ func (p *Plugin) TransitionIssue(in *InTransitionIssue) (string, error) {
 	p.client.Post.SendEphemeralPost(in.mattermostUserID.String(), post)
 
 	return msg, nil
+}
+
+// transitionIssueWithClient runs the one transition whose target status matches toState,
+// ignoring case and spaces.
+func transitionIssueWithClient(client Client, issueKey, toState string) (*jira.Transition, error) {
+	transitions, err := client.GetTransitions(issueKey)
+	if err != nil {
+		return nil, RESTError{errors.New("we couldn't find the issue key. Please confirm the issue key and try again. You may not have permissions to access this issue"), http.StatusNotFound}
+	}
+	if len(transitions) < 1 {
+		return nil, RESTError{errors.New("you do not have the appropriate permissions to perform this action. Please contact your Jira administrator"), http.StatusForbidden}
+	}
+
+	var transition jira.Transition
+	matchingStates := []string{}
+	availableStates := []string{}
+
+	potentialState := strings.ToLower(strings.Join(strings.Fields(toState), ""))
+	for _, t := range transitions {
+		validState := strings.ToLower(strings.Join(strings.Fields(t.To.Name), ""))
+		if strings.Contains(validState, potentialState) {
+			matchingStates = append(matchingStates, t.To.Name)
+			transition = t
+		}
+		availableStates = append(availableStates, t.To.Name)
+	}
+
+	switch len(matchingStates) {
+	case 0:
+		return nil, RESTError{errors.Errorf("%q is not a valid state. Please use one of: %q",
+			toState, strings.Join(availableStates, ", ")), http.StatusBadRequest}
+
+	case 1:
+		// proceed
+
+	default:
+		return nil, RESTError{errors.Errorf("please be more specific, %q matched several states: %q",
+			toState, strings.Join(matchingStates, ", ")), http.StatusBadRequest}
+	}
+
+	if err := client.DoTransition(issueKey, transition.ID); err != nil {
+		return nil, err
+	}
+	return &transition, nil
 }
 
 func (p *Plugin) getClient(instanceID, mattermostUserID types.ID) (Client, Instance, *Connection, error) {
@@ -1592,25 +1626,30 @@ func (p *Plugin) GetIssueByKey(instanceID, mattermostUserID types.ID, issueKey s
 
 	issue, err := client.GetIssue(issueKey, nil)
 	if err != nil {
-		switch StatusCode(err) {
-		case http.StatusNotFound:
-			return nil, RESTError{
-				errors.New("we couldn't find the issue key, or you do not have the appropriate permissions to view the issue. Please try again or contact your Jira administrator"),
-				http.StatusNotFound,
-			}
-
-		case http.StatusUnauthorized, http.StatusForbidden:
-			return nil, RESTError{
-				errors.New("you do not have the appropriate permissions to view the issue. Please contact your Jira administrator"),
-				http.StatusForbidden,
-			}
-
-		default:
-			return nil, errors.WithMessage(err, "request to Jira failed")
-		}
+		return nil, issueLookupError(err)
 	}
 	issue.Fields.Description = preProcessText(issue.Fields.Description)
 	return issue, nil
+}
+
+// issueLookupError turns a failed issue fetch into an error with a status the user can act on.
+func issueLookupError(err error) error {
+	switch StatusCode(err) {
+	case http.StatusNotFound:
+		return RESTError{
+			errors.New("we couldn't find the issue key, or you do not have the appropriate permissions to view the issue. Please try again or contact your Jira administrator"),
+			http.StatusNotFound,
+		}
+
+	case http.StatusUnauthorized, http.StatusForbidden:
+		return RESTError{
+			errors.New("you do not have the appropriate permissions to view the issue. Please contact your Jira administrator"),
+			http.StatusForbidden,
+		}
+
+	default:
+		return errors.WithMessage(err, "request to Jira failed")
+	}
 }
 
 func (p *Plugin) GetIssueDataWithAPIToken(issueID string, instance Instance) (*jira.Issue, error) {
