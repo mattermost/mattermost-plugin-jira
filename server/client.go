@@ -47,6 +47,7 @@ type Client interface {
 type RESTService interface {
 	RESTGet(endpoint string, params map[string]string, dest interface{}) error
 	RESTGetRaw(rawPath string, params map[string]string, dest interface{}) error
+	RESTDoRaw(method, rawPath string, body, dest interface{}) error
 	RESTPostAttachment(issueID string, data io.Reader, name string) (*jira.Attachment, error)
 }
 
@@ -82,6 +83,7 @@ type IssueService interface {
 
 	AddAttachment(mmClient pluginapi.Client, issueKey, fileID string, maxSize types.ByteSize) (mattermostName, jiraName, mime string, err error)
 	AddComment(issueKey string, comment *jira.Comment) (*jira.Comment, error)
+	GetComment(issueKey, commentID string) (*jira.Comment, error)
 	DoTransition(issueKey, transitionID string) error
 	GetCreateMetaInfo(api plugin.API, options *jira.GetQueryOptions) (*jira.CreateMetaInfo, error)
 	GetTransitions(issueKey string) ([]jira.Transition, error)
@@ -151,6 +153,20 @@ func (client JiraClient) RESTGetRaw(rawPath string, params map[string]string, de
 		err = userFriendlyJiraError(resp, err)
 	}
 	return err
+}
+
+// RESTDoRaw sends a JSON request to a path relative to the Jira base URL, such as the webhooks API
+// outside /rest/api/. dest may be nil.
+func (client JiraClient) RESTDoRaw(method, rawPath string, body, dest interface{}) error {
+	req, err := client.Jira.NewRequest(method, rawPath, body)
+	if err != nil {
+		return err
+	}
+	resp, err := client.Jira.Do(req, dest)
+	if err != nil {
+		return userFriendlyJiraError(resp, err)
+	}
+	return nil
 }
 
 // RESTPostAttachment uploads an attachment to an issue. The reason for the custom implementation,
@@ -292,6 +308,16 @@ func (client JiraClient) AddComment(issueKey string, comment *jira.Comment) (*ji
 		return nil, userFriendlyJiraError(resp, err)
 	}
 	return added, err
+}
+
+// GetComment returns a comment of an issue.
+func (client JiraClient) GetComment(issueKey, commentID string) (*jira.Comment, error) {
+	var comment jira.Comment
+	endpoint := fmt.Sprintf("2/issue/%s/comment/%s", url.PathEscape(issueKey), url.PathEscape(commentID))
+	if err := client.RESTGet(endpoint, nil, &comment); err != nil {
+		return nil, err
+	}
+	return &comment, nil
 }
 
 // UpdateComment changes a comment of an issue.

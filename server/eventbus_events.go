@@ -52,11 +52,16 @@ var eventBusGroups = []model.EventGroup{
 	{Name: busGroupSetup, Label: "Setup"},
 }
 
-// usedEventBusGroups returns the groups that hold at least one registered event.
-func usedEventBusGroups() []model.EventGroup {
+// usedEventBusGroups returns the groups that hold at least one registered event or action.
+func usedEventBusGroups(withActions bool) []model.EventGroup {
 	used := map[string]bool{}
 	for _, def := range busEvents {
 		used[def.Group] = true
+	}
+	if withActions {
+		for _, def := range busActionDefs() {
+			used[def.Descriptor.Group] = true
+		}
 	}
 	var groups []model.EventGroup
 	for _, group := range eventBusGroups {
@@ -77,6 +82,10 @@ func intField(key, label, description string) model.EventField {
 
 func boolField(key, label, description string) model.EventField {
 	return model.EventField{Key: key, Label: label, Type: model.EventTypeBool, Description: description}
+}
+
+func textareaField(key, label, description string) model.EventField {
+	return model.EventField{Key: key, Label: label, Type: model.EventTypeTextarea, Description: description}
 }
 
 func idField(key, label, description string) model.EventField {
@@ -364,7 +373,7 @@ func (p *Plugin) emitWebhookEvents(jwh *JiraWebhook, instanceID types.ID, delive
 	}
 
 	conf := p.getConfig()
-	secured := getIssueFieldValue(&jwh.Issue, securityLevelField).Len() > 0
+	secured := issueIsSecured(&jwh.Issue)
 	if secured && conf.SecurityLevelEmptyForJiraSubscriptions {
 		return
 	}
@@ -480,15 +489,22 @@ func (p *Plugin) webhookEnvelope(jwh *JiraWebhook, instanceID types.ID, delivery
 
 // issueEventFields builds the issue fields shared by issue and comment events.
 func issueEventFields(issue *jira.Issue, hideText bool, users *jiraUserResolver) events.Fields {
+	fields := issueValues(issue, model.EventTextMaxRunes, users)
+	if !hideText {
+		setText(fields, "description", excerpt(issue.Fields.Description, model.EventTextMaxRunes))
+	}
+	return fields
+}
+
+// issueValues builds the issue fields shared by events and action results, other than the
+// description, with text and lists cut at limit runes.
+func issueValues(issue *jira.Issue, limit int, users *jiraUserResolver) events.Fields {
 	f := issue.Fields
 	fields := events.Fields{}
 	setText(fields, "issue_key", issue.Key)
 	setInt(fields, "issue_id", issue.ID)
 	setText(fields, "issue_type", f.Type.Name)
-	setText(fields, "summary", excerpt(f.Summary, model.EventTextMaxRunes))
-	if !hideText {
-		setText(fields, "description", excerpt(f.Description, model.EventTextMaxRunes))
-	}
+	setText(fields, "summary", excerpt(f.Summary, limit))
 	if f.Status != nil {
 		setText(fields, "status", f.Status.Name)
 		setText(fields, "status_category", f.Status.StatusCategory.Key)
@@ -499,9 +515,9 @@ func issueEventFields(issue *jira.Issue, hideText bool, users *jiraUserResolver)
 	if f.Resolution != nil {
 		setText(fields, "resolution", f.Resolution.Name)
 	}
-	setText(fields, "labels", joinWhole(f.Labels, model.EventTextMaxRunes))
-	setText(fields, "components", joinWhole(componentNames(f.Components), model.EventTextMaxRunes))
-	setText(fields, "fix_versions", joinWhole(fixVersionNames(f.FixVersions), model.EventTextMaxRunes))
+	setText(fields, "labels", joinWhole(f.Labels, limit))
+	setText(fields, "components", joinWhole(componentNames(f.Components), limit))
+	setText(fields, "fix_versions", joinWhole(fixVersionNames(f.FixVersions), limit))
 	setUserFields(fields, "assignee", f.Assignee, users)
 	setUserFields(fields, "reporter", f.Reporter, users)
 	if f.Parent != nil {
@@ -524,6 +540,10 @@ func commentEventFields(comment *jira.Comment, hideText bool, users *jiraUserRes
 	setUserFields(fields, "comment_author", &comment.Author, users)
 	setText(fields, "comment_visibility", comment.Visibility.Value)
 	return fields
+}
+
+func issueIsSecured(issue *jira.Issue) bool {
+	return getIssueFieldValue(issue, securityLevelField).Len() > 0
 }
 
 // issueSecurityLevelName returns the name of the issue's security level, when Jira sent it.

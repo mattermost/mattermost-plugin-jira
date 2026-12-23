@@ -96,13 +96,24 @@ func (p *Plugin) registerEventBusContributions() error {
 	trusted := conf.eventBusTrustedPlugins()
 	privateContent := !conf.SecurityLevelEmptyForJiraSubscriptions
 
-	for _, group := range usedEventBusGroups() {
+	// Without trusted callers nobody could call the actions, so they aren't advertised.
+	withActions := len(trusted) > 0
+
+	for _, group := range usedEventBusGroups(withActions) {
 		if err := p.client.Events.RegisterGroup(group); err != nil {
 			return err
 		}
 	}
 	for _, def := range busEvents {
 		if err := p.client.Events.Register(def.descriptor(privateContent, trusted)); err != nil {
+			return err
+		}
+	}
+	if !withActions {
+		return nil
+	}
+	for _, def := range busActionDefs() {
+		if err := p.client.Actions.Register(def.descriptor(trusted), p.actionHandler(def)); err != nil {
 			return err
 		}
 	}

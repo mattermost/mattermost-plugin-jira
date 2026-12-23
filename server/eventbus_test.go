@@ -161,11 +161,49 @@ func TestEventBusDescriptorsAreValid(t *testing.T) {
 				}
 			}
 
+			require.Len(t, rec.actions, len(busActionDefs()))
+			actionTypes := map[string]bool{}
+			for _, descriptor := range rec.actions {
+				d := descriptor
+				require.NoError(t, d.Validate(), d.Type)
+				require.False(t, actionTypes[d.Type], "duplicate action %s", d.Type)
+				actionTypes[d.Type] = true
+				require.True(t, groupNames[d.Group], "action %s has unknown group %s", d.Type, d.Group)
+				usedGroups[d.Group] = true
+				require.Equal(t, 1, d.Version, d.Type)
+				require.Equal(t, []string{"com.mattermost.weave", "com.example.other"}, d.AllowedCallers, d.Type)
+				require.NotZero(t, d.TimeoutSeconds, d.Type)
+				for _, name := range d.Emits {
+					require.True(t, eventNames[name], "action %s emits unknown event %s", d.Type, name)
+				}
+				for _, field := range slices.Concat(d.Fields, d.Results) {
+					require.NotEmpty(t, field.Description, "%s.%s", d.Type, field.Key)
+					if strings.HasSuffix(field.Key, "user_id") || strings.HasSuffix(field.Key, "post_id") || field.Key == "channel_id" {
+						require.Equal(t, model.EventFieldFormatID, field.Format, "%s.%s", d.Type, field.Key)
+					}
+				}
+			}
+
 			for name := range groupNames {
 				require.True(t, usedGroups[name], "group %s is registered but unused", name)
 			}
 		})
 	}
+}
+
+func TestEventBusActionsNeedTrustedCallers(t *testing.T) {
+	p, api := newBusTestPlugin(t, externalConfig{EventBusTrustedPluginIds: " "})
+	rec := expectEventBus(api)
+	p.startEventBus()
+	require.Equal(t, eventBusRegistered, p.eventBusStatus())
+
+	require.Empty(t, rec.actions)
+	require.Len(t, rec.events, len(busEvents))
+	var groups []string
+	for _, group := range rec.groups {
+		groups = append(groups, group.Name)
+	}
+	require.ElementsMatch(t, []string{busGroupIssues, busGroupAccounts, busGroupSubscriptions}, groups)
 }
 
 func TestEventBusUnsupportedServer(t *testing.T) {
