@@ -202,6 +202,8 @@ type Plugin struct {
 	// Set when the Server/DC Basic auth retry of the Admin API Token is also
 	// rejected, so a bad credential doesn't add a failed login on every request.
 	adminBasicFallbackFailed atomic.Bool
+
+	eventBus eventBusState
 }
 
 func (p *Plugin) getConfig() config {
@@ -374,10 +376,14 @@ func (p *Plugin) OnConfigurationChange() error {
 		p.tracker.ReloadConfig(telemetry.NewTrackerConfig(p.API.GetConfig()))
 	}
 
+	p.registerEventBus()
+
 	return nil
 }
 
 func (p *Plugin) OnDeactivate() error {
+	p.stopEventBus()
+
 	// close the tracker on plugin deactivation
 	if p.telemetryClient != nil {
 		err := p.telemetryClient.Close()
@@ -490,6 +496,8 @@ func (p *Plugin) OnActivate() error {
 	}()
 
 	p.initializeTelemetry()
+
+	p.startEventBus()
 
 	return nil
 }
