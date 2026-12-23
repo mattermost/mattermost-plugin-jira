@@ -76,15 +76,18 @@ func (a *pluginV2Adapter) ExecuteCommand(_ context.Context, req *sdk.ExecuteComm
 	}, nil
 }
 
-// DeliverEvent receives every asynchronous hook. Core names the event after the hook and wraps the
-// member and the acting user in one payload.
+func (a *pluginV2Adapter) OnInstall(_ context.Context, req *sdk.LifecycleRequest) error {
+	return a.plugin.OnInstall(&plugin.Context{}, model.OnInstallEvent{UserId: req.UserID})
+}
+
+// DeliverEvent receives every asynchronous hook. Core names the event after the hook.
 func (a *pluginV2Adapter) DeliverEvent(_ context.Context, req *sdk.DeliverEventRequest) (*sdk.DeliverEventResponse, error) {
 	if req.EventType != "UserHasLeftChannel" {
 		return &sdk.DeliverEventResponse{Ack: true}, nil
 	}
 	var payload struct {
 		ChannelMember *model.ChannelMember `json:"channel_member"`
-		Actor         *model.User          `json:"actor"`
+		ActorID       string               `json:"actor_id"`
 	}
 	if err := json.Unmarshal(req.PayloadJSON, &payload); err != nil {
 		return &sdk.DeliverEventResponse{Ack: false, ErrorMessage: err.Error()}, nil
@@ -92,7 +95,11 @@ func (a *pluginV2Adapter) DeliverEvent(_ context.Context, req *sdk.DeliverEventR
 	if payload.ChannelMember == nil {
 		return &sdk.DeliverEventResponse{Ack: false, ErrorMessage: "UserHasLeftChannel has no channel_member"}, nil
 	}
-	a.plugin.UserHasLeftChannel(&plugin.Context{}, payload.ChannelMember, payload.Actor)
+	var actor *model.User
+	if payload.ActorID != "" {
+		actor = &model.User{Id: payload.ActorID}
+	}
+	a.plugin.UserHasLeftChannel(&plugin.Context{}, payload.ChannelMember, actor)
 	return &sdk.DeliverEventResponse{Ack: true}, nil
 }
 

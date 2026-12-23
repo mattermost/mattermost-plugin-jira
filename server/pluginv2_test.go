@@ -136,10 +136,14 @@ func TestPluginV2_Startup_Hooks_Command_And_HTTP(t *testing.T) {
 
 	evResp, err := cli.DeliverEvent(context.Background(), &sdk.DeliverEventRequest{
 		EventID: "ev-1", EventType: "UserHasLeftChannel", OrderingKey: "chan-1",
-		PayloadJSON: []byte(`{"channel_member":{"channel_id":"chan-1","user_id":"user-1"},"actor":null}`),
+		PayloadJSON: []byte(`{"channel_member":{"channel_id":"chan-1","user_id":"user-1"},"actor_id":""}`),
 	})
 	require.NoError(t, err)
 	require.True(t, evResp.Ack)
+
+	require.Empty(t, fg.CallsFor("CreatePost"))
+	require.NoError(t, cli.OnInstall(context.Background(), &sdk.LifecycleRequest{UserID: "user-1"}))
+	require.NotEmpty(t, fg.CallsFor("CreatePost"))
 
 	supResp, err := cli.GenerateSupportData(context.Background())
 	require.NoError(t, err)
@@ -203,7 +207,7 @@ func TestPluginV2_DeliverEvent(t *testing.T) {
 
 		payload, err := json.Marshal(map[string]any{
 			"channel_member": &model.ChannelMember{ChannelId: channelID, UserId: "user-1"},
-			"actor":          &model.User{Id: "admin-1"},
+			"actor_id":       "admin-1",
 		})
 		require.NoError(t, err)
 		resp, err := a.DeliverEvent(context.Background(), &sdk.DeliverEventRequest{EventType: "UserHasLeftChannel", PayloadJSON: payload})
@@ -215,7 +219,7 @@ func TestPluginV2_DeliverEvent(t *testing.T) {
 		eventType, payload string
 		ack                bool
 	}{
-		"missing member":   {"UserHasLeftChannel", `{"channel_member":null,"actor":null}`, false},
+		"missing member":   {"UserHasLeftChannel", `{"channel_member":null,"actor_id":""}`, false},
 		"malformed":        {"UserHasLeftChannel", `{`, false},
 		"other event type": {"UserHasJoinedChannel", `{}`, true},
 	} {

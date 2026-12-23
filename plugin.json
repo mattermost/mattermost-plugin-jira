@@ -35,6 +35,7 @@
     },
     "hooks": [
         "OnConfigurationChange",
+        "OnInstall",
         "OnDeactivate",
         "ExecuteCommand",
         "DeliverEvent",
