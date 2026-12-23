@@ -6,9 +6,11 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"io"
 	"log/slog"
 	"net/http"
 	"os"
+	"strings"
 	"sync"
 
 	"github.com/mattermost/mattermost/server/public/model"
@@ -189,8 +191,11 @@ func (b *compatBridge) GetUnsanitizedConfig() *model.Config { return b.GetConfig
 func (b *compatBridge) GetServerVersion() string            { v, _ := b.c.GetServerVersion(); return v }
 func (b *compatBridge) GetDiagnosticId() string             { id, _ := b.c.GetDiagnosticId(); return id }
 func (b *compatBridge) GetBundlePath() (string, error) {
-	if dir := os.Getenv("PLUGIN_BUNDLE_DIR"); dir != "" {
-		return dir, nil
+	// The Operator sets MM_PLUGIN_BUNDLE_DIR for a native plugin with a mounted bundle.
+	for _, name := range []string{"MM_PLUGIN_BUNDLE_DIR", "PLUGIN_BUNDLE_DIR"} {
+		if dir := os.Getenv(name); dir != "" {
+			return dir, nil
+		}
 	}
 	return os.Getwd()
 }
@@ -327,6 +332,29 @@ func (b *compatBridge) CreatePost(post *model.Post) (*model.Post, *model.AppErro
 		RootID: post.RootId, FileIDs: post.FileIds, PropsJSON: marshalJSON(post.Props), CreateAt: post.CreateAt,
 	})
 	return toModelPost(created), toAppErr("CreatePost", err)
+}
+func (b *compatBridge) UpdatePost(post *model.Post) (*model.Post, *model.AppError) {
+	updated, err := callGW(b, "UpdatePost", func(ctx context.Context) (*sdk.Post, error) {
+		return b.c.Gateway().UpdatePost(ctx, "", &sdk.UpdatePostRequest{
+			ID: post.Id, ChannelID: post.ChannelId, UserID: post.UserId, Message: post.Message,
+			Type: post.Type, RootID: post.RootId, FileIDs: post.FileIds, PropsJSON: marshalJSON(post.Props),
+		})
+	})
+	return toModelPost(updated), err
+}
+func (b *compatBridge) OpenInteractiveDialog(dialog model.OpenDialogRequest) *model.AppError {
+	return b.callErr("OpenInteractiveDialog", func(ctx context.Context) error {
+		return b.c.Gateway().OpenInteractiveDialog(ctx, "", marshalJSON(dialog))
+	})
+}
+
+// PluginHTTP answers 501 because the Plugin v2 gateway cannot call other plugins.
+func (b *compatBridge) PluginHTTP(*http.Request) *http.Response {
+	return &http.Response{
+		StatusCode: http.StatusNotImplemented,
+		Header:     http.Header{},
+		Body:       io.NopCloser(strings.NewReader("Plugin v2 cannot call other plugins")),
+	}
 }
 func (b *compatBridge) SendEphemeralPost(userID string, post *model.Post) *model.Post {
 	sent, err := callGW(b, "SendEphemeralPost", func(ctx context.Context) (*sdk.Post, error) {

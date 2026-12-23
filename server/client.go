@@ -399,11 +399,15 @@ func (client JiraClient) AddAttachment(mmClient pluginapi.Client, issueKey, file
 			errors.Errorf("Maximum attachment size %v exceeded, file size %v", maxSize, types.ByteSize(fileinfo.Size))
 	}
 
-	fileBytes, err := mmClient.File.GetByPath(fileinfo.Path)
+	file, err := mmClient.File.Get(fileID)
 	if err != nil {
 		return "", "", "", err
 	}
-	attachment, err := client.RESTPostAttachment(issueKey, fileBytes, fileinfo.Name)
+	fileBytes, err := io.ReadAll(file)
+	if err != nil {
+		return "", "", "", err
+	}
+	attachment, err := client.RESTPostAttachment(issueKey, bytes.NewReader(fileBytes), fileinfo.Name)
 	if err != nil {
 		return fileinfo.Name, "", fileinfo.MimeType, err
 	}

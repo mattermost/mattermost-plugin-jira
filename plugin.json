@@ -31,7 +31,11 @@
         ],
         "declared_command_triggers": [
             "jira"
-        ]
+        ],
+        "justifications": {
+            "posts:read": "Reads a post when a user creates a Jira issue from it or attaches it to one as a comment.",
+            "posts:write": "Posts Jira notifications and command results."
+        }
     },
     "hooks": [
         "OnConfigurationChange",
