@@ -354,3 +354,13 @@ func TestGenerateSecretIsURLSafe(t *testing.T) {
 		}
 	}
 }
+
+func TestEventBusTrustedPlugins(t *testing.T) {
+	ec := externalConfig{EventBusTrustedPluginIds: " com.mattermost.weave,\n com.example.a  com.mattermost.weave,, bad/id!,x"}
+	assert.Equal(t, []string{"com.mattermost.weave", "com.example.a"}, ec.eventBusTrustedPlugins())
+	assert.True(t, ec.isEventBusTrustedPlugin("com.example.a"))
+	assert.False(t, ec.isEventBusTrustedPlugin("x"))
+	assert.False(t, ec.isEventBusTrustedPlugin(""))
+
+	assert.Empty(t, externalConfig{}.eventBusTrustedPlugins())
+}

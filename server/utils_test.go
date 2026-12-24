@@ -428,6 +428,8 @@ func (m *mockJiraClient) RESTGetRaw(rawPath string, params map[string]string, de
 	return args.Error(0)
 }
 
+func (m *mockJiraClient) RESTDoRaw(_, _ string, _, _ interface{}) error { return nil }
+
 func (m *mockJiraClient) RESTPostAttachment(issueID string, data io.Reader, name string) (*jira.Attachment, error) {
 	return nil, nil
 }
@@ -444,7 +446,8 @@ func (m *mockJiraClient) AddAttachment(_ pluginapi.Client, _, _ string, _ types.
 func (m *mockJiraClient) AddComment(_ string, _ *jira.Comment) (*jira.Comment, error) {
 	return nil, nil
 }
-func (m *mockJiraClient) DoTransition(_, _ string) error { return nil }
+func (m *mockJiraClient) GetComment(_, _ string) (*jira.Comment, error) { return nil, nil }
+func (m *mockJiraClient) DoTransition(_, _ string) error                { return nil }
 func (m *mockJiraClient) GetCreateMetaInfo(_ plugin.API, _ *jira.GetQueryOptions) (*jira.CreateMetaInfo, error) {
 	return nil, nil
 }

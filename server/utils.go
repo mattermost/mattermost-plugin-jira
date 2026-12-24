@@ -106,7 +106,7 @@ func (p *Plugin) disconnectUserDueToExpiredToken(mattermostUserID types.ID, inst
 }
 
 func (p *Plugin) disconnectUserWithNotice(mattermostUserID types.ID, instanceID types.ID, notice string) {
-	_, disconnectErr := p.DisconnectUser(instanceID.String(), mattermostUserID)
+	_, disconnectErr := p.disconnectUserFromInstanceURL(instanceID.String(), mattermostUserID, false)
 	if disconnectErr != nil && errors.Cause(disconnectErr) == kvstore.ErrNotFound {
 		disconnectErr = nil
 	}

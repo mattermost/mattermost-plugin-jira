@@ -264,10 +264,17 @@ func (p *Plugin) connectUser(instance Instance, mattermostUserID types.ID, conne
 
 	p.TrackUserEvent("userConnected", mattermostUserID.String(), nil)
 
+	p.emitAccountEvent(eventAccountConnected, mattermostUserID, instance.GetID(), connection, mattermostUserID.String())
+
 	return nil
 }
 
+// DisconnectUser disconnects a user at their own request.
 func (p *Plugin) DisconnectUser(instanceURL string, mattermostUserID types.ID) (*Connection, error) {
+	return p.disconnectUserFromInstanceURL(instanceURL, mattermostUserID, true)
+}
+
+func (p *Plugin) disconnectUserFromInstanceURL(instanceURL string, mattermostUserID types.ID, userInitiated bool) (*Connection, error) {
 	user, instanceID, err := p.ResolveUserInstanceURL(mattermostUserID, instanceURL)
 	if err != nil {
 		return nil, err
@@ -283,7 +290,7 @@ func (p *Plugin) DisconnectUser(instanceURL string, mattermostUserID types.ID) (
 			"mattermostUserID", mattermostUserID, "instanceID", instanceID)
 	}
 
-	return p.disconnectUser(instanceID, user)
+	return p.disconnectUser(instanceID, user, userInitiated)
 }
 
 func (p *Plugin) SetDefaultInstance(instanceURL string, mattermostUserID types.ID) error {
@@ -305,7 +312,7 @@ func (p *Plugin) SetDefaultInstance(instanceURL string, mattermostUserID types.I
 	return nil
 }
 
-func (p *Plugin) disconnectUser(instanceID types.ID, user *User) (*Connection, error) {
+func (p *Plugin) disconnectUser(instanceID types.ID, user *User, userInitiated bool) (*Connection, error) {
 	if !user.ConnectedInstances.Contains(instanceID) {
 		return nil, errors.Wrapf(kvstore.ErrNotFound, "user is not connected to %q", instanceID)
 	}
@@ -348,6 +355,12 @@ func (p *Plugin) disconnectUser(instanceID types.ID, user *User) (*Connection, e
 		&model.WebsocketBroadcast{UserId: user.MattermostUserID.String()})
 
 	p.TrackUserEvent("userDisconnected", user.MattermostUserID.String(), nil)
+
+	originUserID := ""
+	if userInitiated {
+		originUserID = user.MattermostUserID.String()
+	}
+	p.emitAccountEvent(eventAccountDisconnected, user.MattermostUserID, instanceID, conn, originUserID)
 
 	return conn, nil
 }

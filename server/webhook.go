@@ -34,6 +34,8 @@ const (
 	commentUpdated = "comment_updated"
 	commentCreated = "comment_created"
 	issueCreated   = "jira:issue_created"
+	issueUpdated   = "jira:issue_updated"
+	issueDeleted   = "jira:issue_deleted"
 
 	worklogUpdated = "jira:worklog_updated"
 

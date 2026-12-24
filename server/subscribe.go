@@ -1517,6 +1517,7 @@ func (p *Plugin) httpSubscribeWebhook(w http.ResponseWriter, r *http.Request, in
 	case p.webhookQueue <- &webhookMessage{
 		InstanceID: instanceID,
 		Data:       bb,
+		DeliveryID: r.Header.Get("X-Atlassian-Webhook-Identifier"),
 	}:
 		return http.StatusOK, nil
 	default:
@@ -1556,6 +1557,7 @@ func (p *Plugin) httpChannelCreateSubscription(w http.ResponseWriter, r *http.Re
 	if err != nil {
 		return respondErr(w, http.StatusInternalServerError, err)
 	}
+	p.emitSubscriptionEvent(eventSubscriptionCreated, &subscription, subscription.InstanceID, mattermostUserID)
 
 	projectKey := ""
 	if subscription.Filters.Projects.Len() == 1 {
@@ -1625,6 +1627,7 @@ func (p *Plugin) httpChannelEditSubscription(w http.ResponseWriter, r *http.Requ
 	if err != nil {
 		return respondErr(w, http.StatusInternalServerError, err)
 	}
+	p.emitSubscriptionEvent(eventSubscriptionUpdated, &subscription, subscription.InstanceID, mattermostUserID)
 
 	projectKey := ""
 	if subscription.Filters.Projects.Len() == 1 {
@@ -1677,6 +1680,7 @@ func (p *Plugin) httpChannelDeleteSubscription(w http.ResponseWriter, r *http.Re
 		return respondErr(w, http.StatusInternalServerError,
 			errors.Wrap(err, "unable to remove channel subscription"))
 	}
+	p.emitSubscriptionEvent(eventSubscriptionDeleted, subscription, instanceID, mattermostUserID)
 
 	code, err := respondJSON(w, map[string]interface{}{"status": "OK"})
 	if err != nil {

@@ -21,6 +21,8 @@ type webhookWorker struct {
 type webhookMessage struct {
 	InstanceID types.ID
 	Data       []byte
+	// DeliveryID is the X-Atlassian-Webhook-Identifier header, which Jira Cloud sends.
+	DeliveryID string
 }
 
 func (ww webhookWorker) work() {
@@ -71,8 +73,10 @@ func (ww webhookWorker) process(msg *webhookMessage) (err error) {
 		}
 	}
 
-	if err = v.JiraWebhook.expandIssue(ww.p, msg.InstanceID); err != nil {
-		return err
+	expandErr := v.JiraWebhook.expandIssue(ww.p, msg.InstanceID)
+	ww.p.emitWebhookEvents(v.JiraWebhook, msg.InstanceID, msg.DeliveryID)
+	if expandErr != nil {
+		return expandErr
 	}
 
 	ww.p.checkIssueWatchers(v, msg.InstanceID)

@@ -31,6 +31,8 @@ type JiraWebhook struct {
 		}
 	} `json:"changelog,omitempty"`
 	IssueEventTypeName string `json:"issue_event_type_name"`
+	// Timestamp is when Jira sent the webhook, in milliseconds since the epoch.
+	Timestamp int64 `json:"timestamp,omitempty"`
 
 	// JiraBaseURL is set during expandIssue to use the user-facing Jira URL
 	// instead of the API URL for OAuth instances

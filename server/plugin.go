@@ -14,11 +14,13 @@ import (
 	"net/url"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
 	textTemplate "text/template"
+	"unicode"
 
 	"github.com/andygrunwald/go-jira"
 	"github.com/gorilla/mux"
@@ -105,11 +107,34 @@ type externalConfig struct {
 	TeamIDs string `json:"teamids"`
 
 	TeamIDList []TeamList `json:"teamidlist"`
+
+	// Comma separated plugin IDs allowed to call actions, and to receive events when private content is enabled
+	EventBusTrustedPluginIds string `json:"eventbustrustedpluginids"`
+
+	// Mattermost username whose Jira connection runs actions for trusted plugins without a connected acting user
+	EventBusServiceUsername string `json:"eventbusserviceusername"`
 }
 
 type TeamList struct {
 	Name string `json:"name"`
 	ID   string `json:"id"`
+}
+
+// eventBusTrustedPlugins returns the valid, distinct plugin IDs of EventBusTrustedPluginIds.
+func (c externalConfig) eventBusTrustedPlugins() []string {
+	var trusted []string
+	for _, id := range strings.FieldsFunc(c.EventBusTrustedPluginIds, func(r rune) bool {
+		return r == ',' || unicode.IsSpace(r)
+	}) {
+		if model.IsValidPluginId(id) && !slices.Contains(trusted, id) {
+			trusted = append(trusted, id)
+		}
+	}
+	return trusted
+}
+
+func (c externalConfig) isEventBusTrustedPlugin(pluginID string) bool {
+	return pluginID != "" && slices.Contains(c.eventBusTrustedPlugins(), pluginID)
 }
 
 const defaultMaxAttachmentSize = types.ByteSize(100 * 1024 * 1024) // 100Mb
@@ -177,6 +202,8 @@ type Plugin struct {
 	// Set when the Server/DC Basic auth retry of the Admin API Token is also
 	// rejected, so a bad credential doesn't add a failed login on every request.
 	adminBasicFallbackFailed atomic.Bool
+
+	eventBus eventBusState
 }
 
 func (p *Plugin) getConfig() config {
@@ -256,6 +283,8 @@ func (p *Plugin) OnConfigurationChange() error {
 	if ec.AdminEmail == model.FakeSetting {
 		ec.AdminEmail = prevExternal.AdminEmail
 	}
+
+	ec.EventBusServiceUsername = strings.TrimPrefix(strings.TrimSpace(ec.EventBusServiceUsername), "@")
 
 	// Default to 30 days if not set
 	if ec.ThreadedJiraCommentSubscriptionDuration == "" {
@@ -347,10 +376,14 @@ func (p *Plugin) OnConfigurationChange() error {
 		p.tracker.ReloadConfig(telemetry.NewTrackerConfig(p.API.GetConfig()))
 	}
 
+	p.registerEventBus()
+
 	return nil
 }
 
 func (p *Plugin) OnDeactivate() error {
+	p.stopEventBus()
+
 	// close the tracker on plugin deactivation
 	if p.telemetryClient != nil {
 		err := p.telemetryClient.Close()
@@ -463,6 +496,8 @@ func (p *Plugin) OnActivate() error {
 	}()
 
 	p.initializeTelemetry()
+
+	p.startEventBus()
 
 	return nil
 }

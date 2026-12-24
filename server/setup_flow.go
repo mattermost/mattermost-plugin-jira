@@ -409,7 +409,9 @@ func (p *Plugin) stepWebhook() flow.Step {
 			"and **Issue** events. Leave **Entity property**, **Worklog**, and **Issue " +
 			"link** events unchecked, they are not yet supported.\n" +
 			"6. Leave all other checkboxes blank.\n" +
-			"7. Select **View Webhook URL** to see the secret **URL** to enter in Jira, and continue.\n").
+			"7. Select **View Webhook URL** to see the secret **URL** to enter in Jira, and continue.\n\n" +
+			"Or select **Create the webhook for me**. On Jira Cloud this needs the **Admin API Token** and **Admin Email** " +
+			"plugin settings; on Jira Server and Data Center, your Jira account must be connected and be a Jira administrator.\n").
 		WithImage("public/configure-webhook.png").
 		OnRender(p.trackSetupWizard("setup_wizard_webhook_start", nil)).
 		WithButton(flow.Button{
@@ -422,7 +424,66 @@ func (p *Plugin) stepWebhook() flow.Step {
 			},
 			OnDialogSubmit: flow.DialogGoto(stepWebhookDone),
 		}).
+		WithButton(flow.Button{
+			Name:    "Create the webhook for me",
+			Color:   flow.ColorDefault,
+			OnClick: p.ensureWebhookFromWizard,
+		}).
 		WithButton(cancelButton)
+}
+
+// ensureWebhookFromWizard creates or repairs the webhook with the same logic as the ensure_webhook
+// action. On failure the wizard stays on the manual steps.
+func (p *Plugin) ensureWebhookFromWizard(f *flow.Flow) (flow.Name, flow.State, error) {
+	return p.ensureWebhookForWizardUser(types.ID(f.GetState().GetString(keyJiraURL)), f.UserID), nil, nil
+}
+
+func (p *Plugin) ensureWebhookForWizardUser(instanceID types.ID, userID string) flow.Name {
+	if err := p.ensureWebhookForAdmin(instanceID, types.ID(userID)); err != nil {
+		p.client.Log.Info("Failed to create the Jira webhook from the setup wizard", "instance", instanceID, "error", err.Error())
+		p.sendWizardNotice(userID, fmt.Sprintf("Couldn't create the webhook: %s. Follow the steps to create it in Jira instead.", strings.TrimSpace(err.Error())))
+		return stepWebhook
+	}
+	return stepWebhookDone
+}
+
+// sendWizardNotice shows an ephemeral message below the wizard. An error returned from a button
+// would be posted as a reply to the step, which is hidden when collapsed reply threads are on.
+func (p *Plugin) sendWizardNotice(userID, message string) {
+	botUserID := p.getConfig().botUserID
+	channel, err := p.client.Channel.GetDirect(userID, botUserID)
+	if err != nil {
+		p.client.Log.Warn("Failed to find the setup wizard channel", "error", err.Error())
+		return
+	}
+	p.client.Post.SendEphemeralPost(userID, &model.Post{
+		UserId:    botUserID,
+		ChannelId: channel.Id,
+		Message:   message,
+	})
+}
+
+// ensureWebhookForAdmin sets up the webhook for a system admin, through the admin's connection on
+// Jira Server and Data Center.
+func (p *Plugin) ensureWebhookForAdmin(instanceID, mattermostUserID types.ID) error {
+	instance, err := p.instanceStore.LoadInstance(instanceID)
+	if err != nil {
+		return errors.Wrap(err, "failed to load the Jira instance")
+	}
+
+	var client Client
+	if !instance.Common().IsCloudInstance() {
+		connection, loadErr := p.userStore.LoadConnection(instanceID, mattermostUserID)
+		if loadErr == nil && connection != nil && connection.JiraAccountID() != "" {
+			client, _ = instance.GetClient(connection)
+		}
+	}
+	setup, err := p.newWebhookSetup(instance, client)
+	if err != nil {
+		return err
+	}
+	_, _, _, err = setup.ensure()
+	return err
 }
 
 func (p *Plugin) stepWebhookDone() flow.Step {

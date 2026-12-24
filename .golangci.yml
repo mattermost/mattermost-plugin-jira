@@ -98,6 +98,12 @@ linters:
       - linters:
           - gosec
         text: G301
+      # Taint and secret-pattern rules added after golangci-lint v2.6.0; they flag existing code.
+      - linters:
+          - gosec
+        text: G117|G703|G704|G706|G710
+    paths:
+      - webapp/node_modules
 
 formatters:
   disable-all: true
