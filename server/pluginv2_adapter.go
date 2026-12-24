@@ -199,16 +199,10 @@ func (b *compatBridge) GetConfig() *model.Config {
 	cfg.ServiceSettings.EnablePostUsernameOverride = model.NewPointer(sc.EnablePostUsernameOverride)
 	cfg.ServiceSettings.EnablePostIconOverride = model.NewPointer(sc.EnablePostIconOverride)
 	cfg.ServiceSettings.EnableUserAccessTokens = model.NewPointer(sc.EnableUserAccessTokens)
+	cfg.ServiceSettings.AllowedUntrustedInternalConnections = model.NewPointer(sc.AllowedUntrustedInternalConnections)
+	cfg.ServiceSettings.EnableInsecureOutgoingConnections = model.NewPointer(sc.EnableInsecureOutgoingConnections)
 	return cfg
 }
-
-// setOutgoingConnections sets what getRestrictedTransport uses to allow internal addresses and
-// self-signed certificates. Without it, GetConfig keeps the strict defaults.
-func setOutgoingConnections(cfg *model.Config, allowedInternal string, insecure bool) {
-	cfg.ServiceSettings.AllowedUntrustedInternalConnections = model.NewPointer(allowedInternal)
-	cfg.ServiceSettings.EnableInsecureOutgoingConnections = model.NewPointer(insecure)
-}
-
 func (b *compatBridge) GetUnsanitizedConfig() *model.Config { return b.GetConfig() }
 func (b *compatBridge) GetServerVersion() string            { v, _ := b.c.GetServerVersion(); return v }
 func (b *compatBridge) GetDiagnosticId() string             { id, _ := b.c.GetDiagnosticId(); return id }

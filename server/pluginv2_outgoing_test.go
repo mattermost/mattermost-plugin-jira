@@ -6,6 +6,7 @@ package main
 import (
 	"io"
 	"log"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"testing"
@@ -14,19 +15,17 @@ import (
 
 	"github.com/mattermost/mattermost/server/public/model"
 	"github.com/mattermost/mattermost/server/public/pluginapi"
+	sdk "github.com/mattermost/mattermost/server/public/pluginv2"
+	pb "github.com/mattermost/mattermost/server/public/pluginv2/proto/v2"
 )
 
-// outgoingConfigBridge is the native bridge with the two outgoing connection settings set.
-type outgoingConfigBridge struct {
-	*compatBridge
-	allowedInternal string
-	insecure        bool
-}
-
-func (b *outgoingConfigBridge) GetConfig() *model.Config {
-	cfg := b.compatBridge.GetConfig()
-	setOutgoingConnections(cfg, b.allowedInternal, b.insecure)
-	return cfg
+// setOutgoingConfig sets the settings that the mock gateway returns.
+func setOutgoingConfig(gw *mockJiraGateway, allowedInternal string, insecure bool) {
+	gw.SiteConfig = &pb.SiteConfigResponse{
+		SiteUrl:                             "https://mattermost.example.com",
+		AllowedUntrustedInternalConnections: allowedInternal,
+		EnableInsecureOutgoingConnections:   insecure,
+	}
 }
 
 func TestPluginV2_InternalJiraServer(t *testing.T) {
@@ -55,11 +54,10 @@ func TestPluginV2_InternalJiraServer(t *testing.T) {
 		"insecure does not allow internal address": {url: tlsServer.URL, insecure: true},
 	} {
 		t.Run(name, func(t *testing.T) {
-			adapter, _ := newConnectedPluginV2(t)
-			bridge := &outgoingConfigBridge{compatBridge: adapter.ensureAPI(), allowedInternal: tc.allowedInternal, insecure: tc.insecure}
+			adapter, gw := newConnectedPluginV2(t)
+			setOutgoingConfig(gw, tc.allowedInternal, tc.insecure)
 			p := adapter.plugin
-			p.SetAPI(bridge)
-			p.client = pluginapi.NewClient(bridge, nil)
+			p.client = pluginapi.NewClient(adapter.ensureAPI(), nil)
 
 			_, err := p.checkJiraURL(tc.url)
 			if tc.reachable {
@@ -71,22 +69,22 @@ func TestPluginV2_InternalJiraServer(t *testing.T) {
 	}
 
 	t.Run("a changed setting applies without a restart", func(t *testing.T) {
-		adapter, _ := newConnectedPluginV2(t)
-		bridge := &outgoingConfigBridge{compatBridge: adapter.ensureAPI()}
+		adapter, gw := newConnectedPluginV2(t)
+		setOutgoingConfig(gw, "", false)
 		p := adapter.plugin
-		p.SetAPI(bridge)
-		p.client = pluginapi.NewClient(bridge, nil)
+		p.client = pluginapi.NewClient(adapter.ensureAPI(), nil)
 
 		_, err := p.checkJiraURL(tlsServer.URL)
 		require.Error(t, err)
-		bridge.allowedInternal, bridge.insecure = "127.0.0.1", true
+		setOutgoingConfig(gw, "127.0.0.1", true)
 		_, err = p.checkJiraURL(tlsServer.URL)
 		require.NoError(t, err)
 	})
 }
 
-func TestPluginV2_OutgoingConnectionsDefaultToStrict(t *testing.T) {
-	adapter, _ := newConnectedPluginV2(t)
+func TestPluginV2_OutgoingConnectionsStrictWhenGetConfigFails(t *testing.T) {
+	adapter := newPluginV2Adapter()
+	adapter.SetRuntime(&sdk.Runtime{Gateway: sdk.NewInsecureGatewayClient("127.0.0.1:1"), Logger: slog.New(slog.NewTextHandler(io.Discard, nil))})
 	settings := adapter.ensureAPI().GetConfig().ServiceSettings
 	require.Empty(t, model.SafeDereference(settings.AllowedUntrustedInternalConnections))
 	require.False(t, model.SafeDereference(settings.EnableInsecureOutgoingConnections))
