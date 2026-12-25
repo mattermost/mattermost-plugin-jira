@@ -101,3 +101,19 @@ func TestPluginV2_GetBundlePath(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, "/bundle", dir)
 }
+
+func TestPluginV2_LoadsSettingsWhenOneHasTheWrongType(t *testing.T) {
+	adapter, gw := newConnectedPluginV2(t)
+	// The System Console saves a number setting as a number, but the plugin expects a string.
+	gw.SetPluginConfig(map[string]any{
+		"threadedjiracommentsubscriptionduration": 45,
+		"secret":     "test-secret",
+		"adminemail": "admin@example.com",
+	})
+
+	var got externalConfig
+	require.NoError(t, adapter.ensureAPI().LoadPluginConfiguration(&got))
+	require.Empty(t, got.ThreadedJiraCommentSubscriptionDuration)
+	require.Equal(t, "test-secret", got.Secret)
+	require.Equal(t, "admin@example.com", got.AdminEmail)
+}

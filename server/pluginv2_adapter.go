@@ -6,6 +6,7 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"log/slog"
 	"net/http"
@@ -170,7 +171,13 @@ func (b *compatBridge) LoadPluginConfiguration(dest any) error {
 	if err != nil || len(cfgMap) == 0 {
 		return err
 	}
-	return json.Unmarshal(marshalJSON(cfgMap), dest)
+	// A v1 plugin also starts with the other settings when one has the wrong type.
+	err = json.Unmarshal(marshalJSON(cfgMap), dest)
+	if typeErr, ok := errors.AsType[*json.UnmarshalTypeError](err); ok {
+		b.logger.Error("A setting has the wrong type and is ignored", "setting", typeErr.Field, "error", typeErr.Error())
+		return nil
+	}
+	return err
 }
 func (b *compatBridge) SavePluginConfig(cfg map[string]any) *model.AppError {
 	return b.callErr("SavePluginConfig", func(ctx context.Context) error { return b.c.Gateway().SavePluginConfig(ctx, cfg) })
