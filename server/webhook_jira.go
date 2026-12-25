@@ -147,6 +147,10 @@ func (jwh *JiraWebhook) mdIssueAssignee() string {
 	return mdUser(jwh.Issue.Fields.Assignee)
 }
 
+func (jwh *JiraWebhook) mdAssignmentHeadline(assignee string) string {
+	return fmt.Sprintf("%s **assigned** %s to %s", jwh.mdUser(), assignee, jwh.mdKeySummaryLink())
+}
+
 func (jwh *JiraWebhook) mdSummaryLink() string {
 	return jwh.mdIssueType() + " " + jwh.mdJiraLink(jwh.mdIssueSummary(), "/browse/"+jwh.Issue.Key)
 }
