@@ -10,8 +10,8 @@ require (
 	github.com/hashicorp/go-multierror v1.1.1
 	github.com/jarcoal/httpmock v1.0.8
 	github.com/mattermost-community/mattermost-plugin-autolink v1.4.1-0.20241105205450-79c240cde7d6
-	github.com/mattermost/mattermost/server/public v0.6.2-0.20261224094038-f65294413a7e
-	github.com/mattermost/mattermost/server/public/pluginv2 v0.0.0-20261224094038-f65294413a7e
+	github.com/mattermost/mattermost/server/public v0.6.2-0.20261225000740-841270f3a761
+	github.com/mattermost/mattermost/server/public/pluginv2 v0.0.0-20261225000740-841270f3a761
 	github.com/pkg/errors v0.9.1
 	github.com/rudderlabs/analytics-go v3.3.3+incompatible
 	github.com/stretchr/testify v1.12.1
