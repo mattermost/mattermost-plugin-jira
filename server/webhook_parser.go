@@ -266,8 +266,11 @@ func appendCommentNotifications(wh *webhook, verb string) {
 			isAccountID = true
 		}
 
-		// don't mention the author of the comment
-		if u == jwh.User.Name || u == jwh.User.AccountID || u == jwh.Comment.Author.AccountID {
+		// Don't mention the author of the comment. Standalone comment events omit the
+		// top-level user field, and Jira Server/Data Center identifies users by name
+		// rather than account ID, so match the comment author's username as well.
+		if u == jwh.User.Name || u == jwh.User.AccountID ||
+			u == jwh.Comment.Author.Name || u == jwh.Comment.Author.AccountID {
 			continue
 		}
 
@@ -297,6 +300,7 @@ func appendCommentNotifications(wh *webhook, verb string) {
 	// Jira Server uses name field, Jira Cloud uses the AccountID field.
 	if assigneeMentioned || jwh.Issue.Fields.Assignee == nil ||
 		(jwh.Issue.Fields.Assignee.Name != "" && jwh.Issue.Fields.Assignee.Name == jwh.User.Name) ||
+		(jwh.Issue.Fields.Assignee.Name != "" && jwh.Issue.Fields.Assignee.Name == jwh.Comment.UpdateAuthor.Name) ||
 		(jwh.Issue.Fields.Assignee.AccountID != "" && jwh.Issue.Fields.Assignee.AccountID == jwh.Comment.UpdateAuthor.AccountID) {
 		return
 	}
@@ -578,12 +582,6 @@ func parseWebhookUpdatedLabels(jwh *JiraWebhook, from, to, fromWithDefault, toWi
 	wh := newWebhook(jwh, eventUpdatedLabels, "%s", mdAddRemove(from, to, "**added** labels", "**removed** labels"))
 	wh.fieldInfo = webhookField{"labels", "labels", fromWithDefault, toWithDefault}
 	return wh
-}
-
-func isStandaloneCommentEvent(jwh *JiraWebhook) bool {
-	return jwh.WebhookEvent == commentCreated ||
-		jwh.WebhookEvent == commentUpdated ||
-		jwh.WebhookEvent == commentDeleted
 }
 
 // mergeWebhookEvents assumes len(events) > 1

@@ -54,6 +54,18 @@ type testClient struct {
 
 func (client testClient) ListFields() ([]JiraField, error) { return nil, nil }
 
+// GetWatchers returns an empty watcher list so webhook tests that use full issue
+// payloads do not depend on a live connected Jira client.
+func (client testClient) GetWatchers(instanceID, issueKey string, connection *Connection) (*jira.Watches, error) {
+	return &jira.Watches{}, nil
+}
+
+// RESTGet is a no-op so permission and display-name lookups in the notification path
+// do not dereference the embedded, unset RESTService.
+func (client testClient) RESTGet(endpoint string, params map[string]string, dest interface{}) error {
+	return nil
+}
+
 func (client testClient) SearchAutoCompleteFields(params map[string]string) (*AutoCompleteResult, error) {
 	if params["fieldValue"] != autocompleteTeamQuery {
 		return &AutoCompleteResult{}, nil
@@ -976,6 +988,68 @@ func TestApplyReporterNotification(t *testing.T) {
 			wh.notifications = []webhookUserNotification{}
 			p.applyReporterNotification(wh, tt.instanceID, tt.reporter)
 			assert.Equal(t, len(wh.notifications), tt.totalNotifications)
+		})
+	}
+}
+
+// TestApplyReporterNotificationStandaloneComment covers Jira Server/Data Center
+// standalone comment events, which omit the top-level user field and identify the
+// comment author by username. A reporter commenting on their own issue must not get a
+// "You reported this" DM, so the check falls back to the comment author's username.
+func TestApplyReporterNotificationStandaloneComment(t *testing.T) {
+	for name, tc := range map[string]struct {
+		authorName        string
+		authorAccountID   string
+		reporterName      string
+		reporterAccountID string
+		expected          int
+	}{
+		"reporter is the comment author": {
+			authorName:   "levbrouk",
+			reporterName: "levbrouk",
+		},
+		"reporter is somebody else": {
+			authorName:   "levbrouk",
+			reporterName: "someoneelse",
+			expected:     1,
+		},
+		"cloud reporter matches on account ID": {
+			authorName:        "admin",
+			authorAccountID:   "5c5f880629be9642ba529340",
+			reporterAccountID: "5c5f880629be9642ba529340",
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			p := setupTestPlugin(&plugintest.API{})
+
+			wh := &webhook{
+				eventTypes: map[string]bool{createdCommentEvent: true},
+				JiraWebhook: &JiraWebhook{
+					Comment: jira.Comment{
+						Body: "unik",
+						Author: jira.User{
+							Name:      tc.authorName,
+							AccountID: tc.authorAccountID,
+						},
+						UpdateAuthor: jira.User{
+							Name:      tc.authorName,
+							AccountID: tc.authorAccountID,
+						},
+					},
+					Issue: jira.Issue{
+						Key: "test-key",
+						Fields: &jira.IssueFields{
+							Type:    jira.IssueType{Name: "Story"},
+							Summary: "",
+						},
+						Self: "test-self",
+					},
+				},
+			}
+
+			reporter := &jira.User{Name: tc.reporterName, AccountID: tc.reporterAccountID}
+			p.applyReporterNotification(wh, testInstance1.InstanceID, reporter)
+			assert.Len(t, wh.notifications, tc.expected)
 		})
 	}
 }
