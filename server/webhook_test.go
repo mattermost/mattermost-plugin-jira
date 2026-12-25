@@ -233,7 +233,8 @@ func TestPostToChannelAssigneeUsesMattermostHandle(t *testing.T) {
 		api.AssertExpectations(t)
 	})
 
-	t.Run("uses connected Mattermost handle when Jira Server Name matches", func(t *testing.T) {
+	checkNameMatch := func(t *testing.T, accountID string) {
+		t.Helper()
 		api := &plugintest.API{}
 		fakeDedupKV(api)
 		api.On("GetUser", "mm-user-bob").Return(&model.User{Id: "mm-user-bob", Username: "bob"}, nil).Once()
@@ -257,7 +258,7 @@ func TestPostToChannelAssigneeUsesMattermostHandle(t *testing.T) {
 				Fields: &jira.IssueFields{
 					Type:     jira.IssueType{Name: "Story"},
 					Summary:  "Update docs",
-					Assignee: &jira.User{Name: "bob.jira", DisplayName: "Bob Jones"},
+					Assignee: &jira.User{AccountID: accountID, Name: "bob.jira", DisplayName: "Bob Jones"},
 				},
 			},
 		}
@@ -269,6 +270,12 @@ func TestPostToChannelAssigneeUsesMattermostHandle(t *testing.T) {
 		assert.Equal(t, "Alice **assigned** @bob to story [PROJ-2: Update docs](https://jira.example/browse/PROJ-2)", createdMsg)
 		assert.Equal(t, key, channelPostDedupKey("instance-1", wh, "channel-1"))
 		api.AssertExpectations(t)
+	}
+	t.Run("uses connected Mattermost handle when Jira Server Name matches", func(t *testing.T) {
+		checkNameMatch(t, "")
+	})
+	t.Run("falls back to Name when AccountID is not connected", func(t *testing.T) {
+		checkNameMatch(t, "unmapped-account")
 	})
 
 	t.Run("mentions the new assignee in a merged update without changing dedup inputs", func(t *testing.T) {
