@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"strings"
+	"sync"
 	"testing"
 
 	"github.com/mattermost/mattermost/server/public/model"
@@ -209,6 +210,211 @@ func TestWebhookWorkerDeliveryGuard(t *testing.T) {
 		api.AssertNotCalled(t, "CreatePost", mock.Anything)
 		api.AssertNotCalled(t, "KVSetWithOptions", testSubKey, mock.Anything, mock.Anything)
 	})
+}
+
+// TestWebhookWorkerServerCommentCreated covers Jira Server/Data Center instances that
+// deliver comments as standalone comment_created events, as Jira 11.x Server/Data Center
+// does, instead of the jira:issue_updated / issue_event_type_name: issue_commented pair
+// that other Server/Data Center versions send.
+func TestWebhookWorkerServerCommentCreated(t *testing.T) {
+	const (
+		botUserID = "botuser___________________"
+		channelID = "openchannelcommentserver1"
+	)
+
+	data, err := getJiraTestData("webhook-server-comment-created-with-issue.json")
+	require.NoError(t, err)
+
+	api := &plugintest.API{}
+	p := &Plugin{}
+	p.updateConfig(func(conf *config) {
+		conf.Secret = someSecret
+		conf.botUserID = botUserID
+		conf.HideDecriptionComment = true
+		conf.ThreadedJiraCommentSubscriptionDuration = "30"
+	})
+	p.SetAPI(api)
+	p.client = pluginapi.NewClient(api, p.Driver)
+	p.instanceStore = p.getMockInstanceStoreKV(1)
+	p.userStore = getMockUserStoreKV()
+
+	sub := ChannelSubscription{
+		ID:        "subcommentserver____________",
+		ChannelID: channelID,
+		Filters: SubscriptionFilters{
+			Events: NewStringSet(eventCreatedComment),
+		},
+	}
+	existing := withExistingChannelSubscriptions([]ChannelSubscription{sub})
+	existingBytes, err := json.Marshal(existing)
+	require.NoError(t, err)
+
+	api.On("KVGet", testSubKey).Return(existingBytes, nil)
+	api.On("KVGet", keyWithInstanceID(testInstance1.GetID(), teamFieldKeysKey)).Return(nil, nil)
+	api.On("KVGet", mock.Anything).Return(nil, nil).Maybe()
+	api.On("KVSetWithOptions", mock.Anything, mock.Anything, mock.Anything).Return(true, nil).Maybe()
+	api.On("GetChannel", channelID).Return(&model.Channel{Id: channelID, Type: model.ChannelTypeOpen}, nil)
+	api.On("GetChannelStats", channelID).Return(&model.ChannelStats{ChannelId: channelID, MemberCount: emptyChannelMemberScanLimit + 1}, nil)
+	for _, n := range []int{1, 2, 3, 4, 5, 6} {
+		args := make([]interface{}, n)
+		for i := range args {
+			args[i] = mock.Anything
+		}
+		api.On("LogInfo", args...).Return().Maybe()
+		api.On("LogWarn", args...).Return().Maybe()
+		api.On("LogError", args...).Return().Maybe()
+		api.On("LogDebug", args...).Return().Maybe()
+	}
+	api.On("CreatePost", mock.MatchedBy(func(post *model.Post) bool {
+		return post.ChannelId == channelID && strings.Contains(post.Message, "commented")
+	})).Return(&model.Post{Id: "commentpost1"}, nil)
+
+	ww := webhookWorker{id: 1, p: p}
+	err = ww.process(&webhookMessage{InstanceID: testInstance1.GetID(), Data: data})
+	require.NoError(t, err)
+
+	api.AssertCalled(t, "CreatePost", mock.AnythingOfType("*model.Post"))
+}
+
+// TestWebhookWorkerServerCommentDedup delivers the same Server/Data Center comment
+// twice, once as a standalone comment_created event and once as the older
+// jira:issue_updated / issue_event_type_name: issue_commented pair, and asserts that
+// both deliveries collapse into a single channel post. Versions of Jira Server/DC that
+// still send both shapes must not regress to duplicate posts now that standalone events
+// are no longer dropped for non-cloud instances.
+func TestWebhookWorkerServerCommentDedup(t *testing.T) {
+	const (
+		botUserID   = "botuser___________________"
+		channelID   = "openchannelcommentdedup1"
+		dmChannelID = "dmcommentdedupchannel_____"
+	)
+
+	// Both fixtures describe the same comment (id 10082 on PRJX-14) in the two
+	// envelope shapes Jira Server/DC uses: the standalone comment_created event and
+	// the older jira:issue_updated / issue_commented pair. Their summarized headlines
+	// and quoted bodies are identical, so both deliveries must collapse into one post.
+	standalone, err := getJiraTestData("webhook-server-comment-created-with-issue.json")
+	require.NoError(t, err)
+	issueUpdated, err := getJiraTestData("webhook-server-issue-updated-commented-1.json")
+	require.NoError(t, err)
+
+	// The standalone fixture carries only the fields Jira Server/DC sends for a
+	// standalone comment event, so it has no reporter. Copy the reporter across
+	// from the legacy fixture: both deliveries then notify the same reporter, and
+	// the reporter DM has to collapse exactly like the channel post.
+	var standalonePayload, issueUpdatedPayload map[string]interface{}
+	require.NoError(t, json.Unmarshal(standalone, &standalonePayload))
+	require.NoError(t, json.Unmarshal(issueUpdated, &issueUpdatedPayload))
+	legacyFields, ok := issueUpdatedPayload["issue"].(map[string]interface{})["fields"].(map[string]interface{})
+	require.True(t, ok)
+	standaloneFields, ok := standalonePayload["issue"].(map[string]interface{})["fields"].(map[string]interface{})
+	require.True(t, ok)
+	standaloneFields["reporter"] = legacyFields["reporter"]
+	standalone, err = json.Marshal(standalonePayload)
+	require.NoError(t, err)
+
+	api := newAtomicKVAPI()
+	p := &Plugin{}
+	p.updateConfig(func(conf *config) {
+		conf.Secret = someSecret
+		conf.botUserID = botUserID
+		conf.HideDecriptionComment = true
+		conf.ThreadedJiraCommentSubscriptionDuration = "30"
+	})
+	p.SetAPI(api)
+	p.client = pluginapi.NewClient(api, p.Driver)
+	p.instanceStore = p.getMockInstanceStoreKV(1)
+	p.userStore = getMockUserStoreKV()
+
+	sub := ChannelSubscription{
+		ID:        "subcommentdedup_____________",
+		ChannelID: channelID,
+		Filters: SubscriptionFilters{
+			Events: NewStringSet(eventCreatedComment),
+		},
+	}
+	existing := withExistingChannelSubscriptions([]ChannelSubscription{sub})
+	existingBytes, err := json.Marshal(existing)
+	require.NoError(t, err)
+
+	api.On("KVGet", testSubKey).Return(existingBytes, nil)
+	api.On("KVGet", keyWithInstanceID(testInstance1.GetID(), teamFieldKeysKey)).Return(nil, nil)
+	api.On("KVGet", mock.Anything).Return(nil, nil).Maybe()
+	api.On("KVSetWithOptions", mock.Anything, mock.Anything, mock.Anything).Return(true, nil).Maybe()
+	api.On("GetChannel", channelID).Return(&model.Channel{Id: channelID, Type: model.ChannelTypeOpen}, nil)
+	api.On("GetChannelStats", channelID).Return(&model.ChannelStats{ChannelId: channelID, MemberCount: emptyChannelMemberScanLimit + 1}, nil)
+	for _, n := range []int{1, 2, 3, 4, 5, 6} {
+		args := make([]interface{}, n)
+		for i := range args {
+			args[i] = mock.Anything
+		}
+		api.On("LogInfo", args...).Return().Maybe()
+		api.On("LogWarn", args...).Return().Maybe()
+		api.On("LogError", args...).Return().Maybe()
+		api.On("LogDebug", args...).Return().Maybe()
+	}
+	api.On("GetDirectChannel", mock.AnythingOfType("string"), mock.AnythingOfType("string")).
+		Return(&model.Channel{Id: dmChannelID, Type: model.ChannelTypeDirect}, nil)
+	for _, n := range []int{7, 8, 9} {
+		args := make([]interface{}, n)
+		for i := range args {
+			args[i] = mock.Anything
+		}
+		api.On("LogInfo", args...).Return().Maybe()
+		api.On("LogWarn", args...).Return().Maybe()
+		api.On("LogError", args...).Return().Maybe()
+		api.On("LogDebug", args...).Return().Maybe()
+	}
+
+	// CreatePost copies the returned post over the argument, so record the target
+	// channel at call time rather than reading the argument afterwards.
+	var channelPosts, directPosts int
+	api.On("CreatePost", mock.AnythingOfType("*model.Post")).
+		Run(func(args mock.Arguments) {
+			post, ok := args.Get(0).(*model.Post)
+			if !ok {
+				return
+			}
+			switch post.ChannelId {
+			case channelID:
+				channelPosts++
+			case dmChannelID:
+				directPosts++
+			}
+		}).
+		Return(&model.Post{Id: "commentpost1"}, nil)
+
+	ww := webhookWorker{id: 1, p: p}
+	require.NoError(t, ww.process(&webhookMessage{InstanceID: testInstance1.GetID(), Data: standalone}))
+	require.Equal(t, 1, channelPosts, "the standalone comment must produce one channel post")
+	require.Equal(t, 1, directPosts, "the standalone comment must notify its reporter")
+
+	require.NoError(t, ww.process(&webhookMessage{InstanceID: testInstance1.GetID(), Data: issueUpdated}))
+	require.Equal(t, 1, channelPosts, "both envelope shapes must collapse into one channel post")
+	require.Equal(t, 1, directPosts, "both envelope shapes must collapse into one reporter notification")
+}
+
+// atomicKVAPI is a plugintest.API whose KVSetWithOptions honours the atomic
+// "only write when absent" contract, so a test can replay the same webhook twice
+// and rely on the plugin's dedup claims like a real KV store.
+type atomicKVAPI struct {
+	*plugintest.API
+	mu   sync.Mutex
+	keys map[string]bool
+}
+
+func newAtomicKVAPI() *atomicKVAPI {
+	return &atomicKVAPI{API: &plugintest.API{}, keys: map[string]bool{}}
+}
+
+func (a *atomicKVAPI) KVSetWithOptions(key string, value []byte, options model.PluginKVSetOptions) (bool, *model.AppError) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if options.Atomic && a.keys[key] {
+		return false, nil
+	}
+	a.keys[key] = true
+	return true, nil
 }
 
 type panicOnceInstanceStore struct {

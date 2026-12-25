@@ -1813,8 +1813,11 @@ func (p *Plugin) applyReporterNotification(wh *webhook, instanceID types.ID, rep
 	}
 
 	jwhook := wh.JiraWebhook
+	// The reporter check falls back to the comment author's Server username because
+	// standalone comment events omit the top-level user field.
 	if reporter == nil ||
 		(reporter.Name != "" && reporter.Name == jwhook.User.Name) ||
+		(reporter.Name != "" && reporter.Name == jwhook.Comment.UpdateAuthor.Name) ||
 		(reporter.AccountID != "" && reporter.AccountID == jwhook.Comment.UpdateAuthor.AccountID) {
 		return
 	}

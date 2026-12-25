@@ -61,16 +61,12 @@ func (ww webhookWorker) process(msg *webhookMessage) (err error) {
 
 	v := wh.(*webhook)
 
-	if isStandaloneCommentEvent(v.JiraWebhook) {
-		instance, loadErr := ww.p.instanceStore.LoadInstance(msg.InstanceID)
-		if loadErr != nil {
-			return loadErr
-		}
-		if !instance.Common().IsCloudInstance() {
-			return ErrWebhookIgnored
-		}
-	}
-
+	// Standalone comment events (comment_created, comment_updated, comment_deleted) used
+	// to be sent only by Jira Cloud, while Jira Server/Data Center delivered comments as
+	// jira:issue_updated with issue_event_type_name: issue_commented. Jira 10 and later
+	// send the standalone events from Server/DC as well, so they can no longer be dropped
+	// for non-cloud instances. Instances that deliver both shapes for the same comment are
+	// collapsed by the channel-post and notification dedup keys.
 	if err = v.JiraWebhook.expandIssue(ww.p, msg.InstanceID); err != nil {
 		return err
 	}

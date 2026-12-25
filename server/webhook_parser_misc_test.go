@@ -4,6 +4,7 @@
 package main
 
 import (
+	"encoding/json"
 	"fmt"
 	"io"
 	"os"
@@ -94,6 +95,71 @@ func TestNotificationsFormat(t *testing.T) {
 		require.NotNil(t, w)
 		require.NotNil(t, w.notifications)
 		require.Contains(t, w.notifications[0].message, value.expected)
+	}
+}
+
+// TestParseWebhookStandaloneCommentNotifications covers comment notifications for
+// Jira Server/Data Center standalone comment events, which omit the top-level user
+// field and identify the comment author by username. The self-mention and assignee
+// self-notification checks must fall back to that username, otherwise the author is
+// sent a DM for their own comment.
+func TestParseWebhookStandaloneCommentNotifications(t *testing.T) {
+	for name, tc := range map[string]struct {
+		body     string
+		assignee string
+		// wantRecipients lists notificationType, jiraUsername and jiraAccountID for
+		// every notification the parser must produce.
+		wantRecipients [][3]string
+	}{
+		"author mentions own Server username": {
+			body: "[~levbrouk] picking this up",
+		},
+		"author mentions somebody else": {
+			body:           "[~someoneelse] please review",
+			wantRecipients: [][3]string{{"mention", "someoneelse", ""}},
+		},
+		"assignee is the comment author": {
+			body:     "unik",
+			assignee: "levbrouk",
+		},
+		"assignee is somebody else": {
+			body:           "unik",
+			assignee:       "someoneelse",
+			wantRecipients: [][3]string{{"assignee", "someoneelse", ""}},
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			bb, err := os.ReadFile("testdata/webhook-server-comment-created-with-issue.json")
+			require.NoError(t, err)
+
+			var payload map[string]interface{}
+			require.NoError(t, json.Unmarshal(bb, &payload))
+			payload["comment"].(map[string]interface{})["body"] = tc.body
+			if tc.assignee != "" {
+				fields := payload["issue"].(map[string]interface{})["fields"].(map[string]interface{})
+				fields["assignee"] = map[string]interface{}{"name": tc.assignee, "key": tc.assignee}
+			}
+
+			bb, err = json.Marshal(payload)
+			require.NoError(t, err)
+
+			wh, err := ParseWebhook(bb)
+			require.NoError(t, err)
+			w := wh.(*webhook)
+			require.NotNil(t, w)
+
+			// Compare the full recipient set, not just the counts: a regression that
+			// notifies the wrong Jira user keeps the count unchanged.
+			got := map[string]int{}
+			for _, n := range w.notifications {
+				got[n.notificationType+"|"+n.jiraUsername+"|"+n.jiraAccountID]++
+			}
+			want := map[string]int{}
+			for _, r := range tc.wantRecipients {
+				want[r[0]+"|"+r[1]+"|"+r[2]]++
+			}
+			require.Equal(t, want, got)
+		})
 	}
 }
 
