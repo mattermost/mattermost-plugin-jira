@@ -13,7 +13,6 @@ import (
 	"net/url"
 	"slices"
 	"strconv"
-	"strings"
 	"time"
 
 	jira "github.com/andygrunwald/go-jira"
@@ -103,12 +102,7 @@ func (wh webhook) PostToChannel(p *Plugin, instanceID types.ID, channelID, fromU
 				field.Value = assignee.prefix + handle
 				fields[assignee.index] = &field
 			} else {
-				headline = strings.Replace(
-					headline,
-					fmt.Sprintf("**assigned** %s to", wh.mdIssueAssignee()),
-					fmt.Sprintf("**assigned** %s to", handle),
-					1,
-				)
+				headline = wh.mdAssignmentHeadline(handle)
 			}
 		}
 	}

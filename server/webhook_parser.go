@@ -505,7 +505,11 @@ func parseWebhookCommentUpdated(jwh *JiraWebhook) (Webhook, error) {
 }
 
 func parseWebhookAssigned(jwh *JiraWebhook, from, to string) *webhook {
-	wh := newWebhook(jwh, eventUpdatedAssignee, "**assigned** %s to", jwh.mdIssueAssignee())
+	wh := &webhook{
+		JiraWebhook: jwh,
+		eventTypes:  NewStringSet(eventUpdatedAssignee),
+		headline:    jwh.mdAssignmentHeadline(jwh.mdIssueAssignee()),
+	}
 	fromFixed := from
 	if fromFixed == "" {
 		fromFixed = Nobody

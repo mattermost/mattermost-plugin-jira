@@ -195,7 +195,7 @@ func (s stubAssigneeUserStore) LoadMattermostUserID(instanceID types.ID, jiraUse
 }
 
 func TestPostToChannelAssigneeUsesMattermostHandle(t *testing.T) {
-	t.Run("uses connected Mattermost handle when Jira Cloud AccountID matches", func(t *testing.T) {
+	t.Run("mentions only the connected Cloud assignee and preserves the actor and summary", func(t *testing.T) {
 		api := &plugintest.API{}
 		fakeDedupKV(api)
 		api.On("GetUser", "mm-user-alice").Return(&model.User{Id: "mm-user-alice", Username: "alice"}, nil).Once()
@@ -210,23 +210,26 @@ func TestPostToChannelAssigneeUsesMattermostHandle(t *testing.T) {
 			jiraToMM: map[assigneeKey]types.ID{{"instance-1", "acc-alice"}: "mm-user-alice"},
 		}
 
-		wh := &webhook{
-			JiraWebhook: &JiraWebhook{
-				Issue: jira.Issue{
-					ID:  "10001",
-					Key: "PROJ-1",
-					Fields: &jira.IssueFields{
-						Assignee: &jira.User{AccountID: "acc-alice", DisplayName: "Alice Smith"},
-					},
+		jwh := &JiraWebhook{
+			User: jira.User{DisplayName: "Bob **assigned** Alice Smith to"},
+			Issue: jira.Issue{
+				ID:   "10001",
+				Key:  "PROJ-1",
+				Self: "https://jira.example/rest/api/2/issue/10001",
+				Fields: &jira.IssueFields{
+					Type:     jira.IssueType{Name: "Story"},
+					Summary:  "Check **assigned** Alice Smith to",
+					Assignee: &jira.User{AccountID: "acc-alice", DisplayName: "Alice Smith"},
 				},
 			},
-			eventTypes: NewStringSet(eventUpdatedAssignee),
-			headline:   "Bob **assigned** Alice Smith to story [PROJ-1: Fix bug](https://jira.example/browse/PROJ-1)",
 		}
+		wh := parseWebhookAssigned(jwh, "", jwh.mdIssueAssignee())
+		key := channelPostDedupKey("instance-1", wh, "channel-1")
 
 		_, _, err := wh.PostToChannel(p, "instance-1", "channel-1", "bot-user-id", "")
 		require.NoError(t, err)
-		assert.Equal(t, "Bob **assigned** @alice to story [PROJ-1: Fix bug](https://jira.example/browse/PROJ-1)", createdMsg)
+		assert.Equal(t, "Bob **assigned** Alice Smith to **assigned** @alice to story [PROJ-1: Check **assigned** Alice Smith to](https://jira.example/browse/PROJ-1)", createdMsg)
+		assert.Equal(t, key, channelPostDedupKey("instance-1", wh, "channel-1"))
 		api.AssertExpectations(t)
 	})
 
@@ -245,23 +248,26 @@ func TestPostToChannelAssigneeUsesMattermostHandle(t *testing.T) {
 			jiraToMM: map[assigneeKey]types.ID{{"instance-1", "bob.jira"}: "mm-user-bob"},
 		}
 
-		wh := &webhook{
-			JiraWebhook: &JiraWebhook{
-				Issue: jira.Issue{
-					ID:  "10002",
-					Key: "PROJ-2",
-					Fields: &jira.IssueFields{
-						Assignee: &jira.User{Name: "bob.jira", DisplayName: "Bob Jones"},
-					},
+		jwh := &JiraWebhook{
+			User: jira.User{DisplayName: "Alice"},
+			Issue: jira.Issue{
+				ID:   "10002",
+				Key:  "PROJ-2",
+				Self: "https://jira.example/rest/api/2/issue/10002",
+				Fields: &jira.IssueFields{
+					Type:     jira.IssueType{Name: "Story"},
+					Summary:  "Update docs",
+					Assignee: &jira.User{Name: "bob.jira", DisplayName: "Bob Jones"},
 				},
 			},
-			eventTypes: NewStringSet(eventUpdatedAssignee),
-			headline:   "Alice **assigned** Bob Jones to story [PROJ-2: Update docs](https://jira.example/browse/PROJ-2)",
 		}
+		wh := parseWebhookAssigned(jwh, "", jwh.mdIssueAssignee())
+		key := channelPostDedupKey("instance-1", wh, "channel-1")
 
 		_, _, err := wh.PostToChannel(p, "instance-1", "channel-1", "bot-user-id", "")
 		require.NoError(t, err)
 		assert.Equal(t, "Alice **assigned** @bob to story [PROJ-2: Update docs](https://jira.example/browse/PROJ-2)", createdMsg)
+		assert.Equal(t, key, channelPostDedupKey("instance-1", wh, "channel-1"))
 		api.AssertExpectations(t)
 	})
 
