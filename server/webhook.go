@@ -12,8 +12,10 @@ import (
 	"net/http"
 	"net/url"
 	"strconv"
+	"strings"
 	"time"
 
+	jira "github.com/andygrunwald/go-jira"
 	"github.com/pkg/errors"
 
 	"github.com/mattermost/mattermost/server/public/model"
@@ -86,6 +88,16 @@ func (wh webhook) PostToChannel(p *Plugin, instanceID types.ID, channelID, fromU
 	// Keep the dedup identity independent of the subscription name so overlapping
 	// subscriptions on the same channel collapse into one post.
 	headline := wh.headline
+	if wh.eventTypes[eventUpdatedAssignee] && wh.Issue.Fields.Assignee != nil {
+		if handle := p.resolveMattermostHandle(instanceID, wh.Issue.Fields.Assignee); handle != "" {
+			headline = strings.Replace(
+				headline,
+				fmt.Sprintf("**assigned** %s to", wh.mdIssueAssignee()),
+				fmt.Sprintf("**assigned** %s to", handle),
+				1,
+			)
+		}
+	}
 	if pluginConfig.DisplaySubscriptionNameInNotifications && subscriptionName != "" {
 		headline = fmt.Sprintf("%s\nSubscription: **%s**", headline, subscriptionName)
 	}
@@ -356,4 +368,33 @@ func (p *Plugin) getSubscriptionsWebhookURL(instanceID types.ID) string {
 	v := url.Values{}
 	v.Add("secret", cf.Secret)
 	return p.GetPluginURL() + instancePath(makeAPIRoute(routeAPISubscribeWebhook), instanceID) + "?" + v.Encode()
+}
+
+// resolveMattermostHandle returns "@<username>" for a connected Jira user,
+// or an empty string if the user is not connected or cannot be resolved.
+func (p *Plugin) resolveMattermostHandle(instanceID types.ID, jiraUser *jira.User) string {
+	if p.userStore == nil || jiraUser == nil {
+		return ""
+	}
+
+	var (
+		mmUserID types.ID
+		err      error
+	)
+	if jiraUser.AccountID != "" {
+		mmUserID, err = p.userStore.LoadMattermostUserID(instanceID, jiraUser.AccountID)
+	}
+	if (err != nil || mmUserID == "") && jiraUser.Name != "" {
+		mmUserID, err = p.userStore.LoadMattermostUserID(instanceID, jiraUser.Name)
+	}
+	if err != nil || mmUserID == "" {
+		return ""
+	}
+
+	mmUser, userErr := p.client.User.Get(string(mmUserID))
+	if userErr != nil || mmUser == nil || mmUser.Username == "" {
+		return ""
+	}
+
+	return "@" + mmUser.Username
 }

@@ -4,6 +4,7 @@
 package main
 
 import (
+	"errors"
 	"sync"
 	"testing"
 	"time"
@@ -13,7 +14,10 @@ import (
 	"github.com/mattermost/mattermost/server/public/plugin/plugintest"
 	"github.com/mattermost/mattermost/server/public/plugin/plugintest/mock"
 	"github.com/mattermost/mattermost/server/public/pluginapi"
+	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+
+	"github.com/mattermost/mattermost-plugin-jira/server/utils/types"
 )
 
 func newTestChannelWebhook() *webhook {
@@ -169,6 +173,122 @@ func TestPostToChannelDeduplicatesConcurrentDeliveries(t *testing.T) {
 		require.NoError(t, err)
 		require.NotNil(t, post)
 		require.Len(t, claimedKeys(), 1)
+		api.AssertExpectations(t)
+	})
+}
+
+type stubAssigneeUserStore struct {
+	mockUserStore
+	jiraToMM map[string]types.ID
+}
+
+func (s stubAssigneeUserStore) LoadMattermostUserID(_ types.ID, jiraUserName string) (types.ID, error) {
+	if id, ok := s.jiraToMM[jiraUserName]; ok {
+		return id, nil
+	}
+	return "", errors.New("not found")
+}
+
+func TestPostToChannelAssigneeUsesMattermostHandle(t *testing.T) {
+	t.Run("uses connected Mattermost handle when Jira Cloud AccountID matches", func(t *testing.T) {
+		api := &plugintest.API{}
+		fakeDedupKV(api)
+		api.On("GetUser", "mm-user-alice").Return(&model.User{Id: "mm-user-alice", Username: "alice"}, nil).Once()
+
+		var createdMsg string
+		api.On("CreatePost", mock.AnythingOfType("*model.Post")).Run(func(args mock.Arguments) {
+			createdMsg = args.Get(0).(*model.Post).Message
+		}).Return(&model.Post{Id: "post-1"}, nil).Once()
+
+		p := newTestPluginWithAPI(api)
+		p.userStore = stubAssigneeUserStore{
+			jiraToMM: map[string]types.ID{"acc-alice": "mm-user-alice"},
+		}
+
+		wh := &webhook{
+			JiraWebhook: &JiraWebhook{
+				Issue: jira.Issue{
+					ID:  "10001",
+					Key: "PROJ-1",
+					Fields: &jira.IssueFields{
+						Assignee: &jira.User{AccountID: "acc-alice", DisplayName: "Alice Smith"},
+					},
+				},
+			},
+			eventTypes: NewStringSet(eventUpdatedAssignee),
+			headline:   "Bob **assigned** Alice Smith to story [PROJ-1: Fix bug](https://jira.example/browse/PROJ-1)",
+		}
+
+		_, _, err := wh.PostToChannel(p, "instance-1", "channel-1", "bot-user-id", "")
+		require.NoError(t, err)
+		assert.Equal(t, "Bob **assigned** @alice to story [PROJ-1: Fix bug](https://jira.example/browse/PROJ-1)", createdMsg)
+		api.AssertExpectations(t)
+	})
+
+	t.Run("uses connected Mattermost handle when Jira Server Name matches", func(t *testing.T) {
+		api := &plugintest.API{}
+		fakeDedupKV(api)
+		api.On("GetUser", "mm-user-bob").Return(&model.User{Id: "mm-user-bob", Username: "bob"}, nil).Once()
+
+		var createdMsg string
+		api.On("CreatePost", mock.AnythingOfType("*model.Post")).Run(func(args mock.Arguments) {
+			createdMsg = args.Get(0).(*model.Post).Message
+		}).Return(&model.Post{Id: "post-2"}, nil).Once()
+
+		p := newTestPluginWithAPI(api)
+		p.userStore = stubAssigneeUserStore{
+			jiraToMM: map[string]types.ID{"bob.jira": "mm-user-bob"},
+		}
+
+		wh := &webhook{
+			JiraWebhook: &JiraWebhook{
+				Issue: jira.Issue{
+					ID:  "10002",
+					Key: "PROJ-2",
+					Fields: &jira.IssueFields{
+						Assignee: &jira.User{Name: "bob.jira", DisplayName: "Bob Jones"},
+					},
+				},
+			},
+			eventTypes: NewStringSet(eventUpdatedAssignee),
+			headline:   "Alice **assigned** Bob Jones to story [PROJ-2: Update docs](https://jira.example/browse/PROJ-2)",
+		}
+
+		_, _, err := wh.PostToChannel(p, "instance-1", "channel-1", "bot-user-id", "")
+		require.NoError(t, err)
+		assert.Equal(t, "Alice **assigned** @bob to story [PROJ-2: Update docs](https://jira.example/browse/PROJ-2)", createdMsg)
+		api.AssertExpectations(t)
+	})
+
+	t.Run("keeps Jira display name when assignee is not connected", func(t *testing.T) {
+		api := &plugintest.API{}
+		fakeDedupKV(api)
+
+		var createdMsg string
+		api.On("CreatePost", mock.AnythingOfType("*model.Post")).Run(func(args mock.Arguments) {
+			createdMsg = args.Get(0).(*model.Post).Message
+		}).Return(&model.Post{Id: "post-3"}, nil).Once()
+
+		p := newTestPluginWithAPI(api)
+		p.userStore = stubAssigneeUserStore{jiraToMM: map[string]types.ID{}}
+
+		wh := &webhook{
+			JiraWebhook: &JiraWebhook{
+				Issue: jira.Issue{
+					ID:  "10003",
+					Key: "PROJ-3",
+					Fields: &jira.IssueFields{
+						Assignee: &jira.User{AccountID: "acc-charlie", DisplayName: "Charlie Brown"},
+					},
+				},
+			},
+			eventTypes: NewStringSet(eventUpdatedAssignee),
+			headline:   "Alice **assigned** Charlie Brown to story [PROJ-3: Investigate](https://jira.example/browse/PROJ-3)",
+		}
+
+		_, _, err := wh.PostToChannel(p, "instance-1", "channel-1", "bot-user-id", "")
+		require.NoError(t, err)
+		assert.Equal(t, "Alice **assigned** Charlie Brown to story [PROJ-3: Investigate](https://jira.example/browse/PROJ-3)", createdMsg)
 		api.AssertExpectations(t)
 	})
 }
