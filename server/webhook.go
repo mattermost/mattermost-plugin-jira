@@ -11,6 +11,7 @@ import (
 	"hash"
 	"net/http"
 	"net/url"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -55,14 +56,21 @@ type webhookField struct {
 	to   string
 }
 
+// A combined update renders the assignee in a field instead of the headline.
+type mergedAssigneeField struct {
+	index  int
+	prefix string
+}
+
 type webhook struct {
 	*JiraWebhook
-	eventTypes    StringSet
-	headline      string
-	text          string
-	fields        []*model.MessageAttachmentField
-	notifications []webhookUserNotification
-	fieldInfo     webhookField
+	eventTypes     StringSet
+	headline       string
+	text           string
+	fields         []*model.MessageAttachmentField
+	mergedAssignee *mergedAssigneeField
+	notifications  []webhookUserNotification
+	fieldInfo      webhookField
 }
 
 type webhookUserNotification struct {
@@ -85,17 +93,23 @@ func (wh webhook) PostToChannel(p *Plugin, instanceID types.ID, channelID, fromU
 		return nil, http.StatusBadRequest, errors.Errorf("unsupported webhook")
 	}
 
-	// Keep the dedup identity independent of the subscription name so overlapping
-	// subscriptions on the same channel collapse into one post.
-	headline := wh.headline
+	// Render per delivery. Other subscriptions and the dedup key use the original webhook.
+	headline, fields := wh.headline, wh.fields
 	if wh.eventTypes[eventUpdatedAssignee] && wh.Issue.Fields.Assignee != nil {
 		if handle := p.resolveMattermostHandle(instanceID, wh.Issue.Fields.Assignee); handle != "" {
-			headline = strings.Replace(
-				headline,
-				fmt.Sprintf("**assigned** %s to", wh.mdIssueAssignee()),
-				fmt.Sprintf("**assigned** %s to", handle),
-				1,
-			)
+			if assignee := wh.mergedAssignee; assignee != nil {
+				fields = slices.Clone(fields)
+				field := *fields[assignee.index]
+				field.Value = assignee.prefix + handle
+				fields[assignee.index] = &field
+			} else {
+				headline = strings.Replace(
+					headline,
+					fmt.Sprintf("**assigned** %s to", wh.mdIssueAssignee()),
+					fmt.Sprintf("**assigned** %s to", handle),
+					1,
+				)
+			}
 		}
 	}
 	if pluginConfig.DisplaySubscriptionNameInNotifications && subscriptionName != "" {
@@ -134,7 +148,7 @@ func (wh webhook) PostToChannel(p *Plugin, instanceID types.ID, channelID, fromU
 		text = p.replaceJiraAccountIds(instanceID, wh.text, client)
 	}
 
-	if text != "" || len(wh.fields) != 0 {
+	if text != "" || len(fields) != 0 {
 		model.ParseMessageAttachment(post, []*model.MessageAttachment{
 			{
 				// TODO is this supposed to be themed?
@@ -142,7 +156,7 @@ func (wh webhook) PostToChannel(p *Plugin, instanceID types.ID, channelID, fromU
 				Fallback: headline,
 				Pretext:  headline,
 				Text:     text,
-				Fields:   wh.fields,
+				Fields:   fields,
 			},
 		})
 	} else {

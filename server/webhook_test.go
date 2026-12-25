@@ -177,13 +177,18 @@ func TestPostToChannelDeduplicatesConcurrentDeliveries(t *testing.T) {
 	})
 }
 
-type stubAssigneeUserStore struct {
-	mockUserStore
-	jiraToMM map[string]types.ID
+type assigneeKey struct {
+	instanceID   types.ID
+	jiraUserName string
 }
 
-func (s stubAssigneeUserStore) LoadMattermostUserID(_ types.ID, jiraUserName string) (types.ID, error) {
-	if id, ok := s.jiraToMM[jiraUserName]; ok {
+type stubAssigneeUserStore struct {
+	mockUserStore
+	jiraToMM map[assigneeKey]types.ID
+}
+
+func (s stubAssigneeUserStore) LoadMattermostUserID(instanceID types.ID, jiraUserName string) (types.ID, error) {
+	if id, ok := s.jiraToMM[assigneeKey{instanceID, jiraUserName}]; ok {
 		return id, nil
 	}
 	return "", errors.New("not found")
@@ -202,7 +207,7 @@ func TestPostToChannelAssigneeUsesMattermostHandle(t *testing.T) {
 
 		p := newTestPluginWithAPI(api)
 		p.userStore = stubAssigneeUserStore{
-			jiraToMM: map[string]types.ID{"acc-alice": "mm-user-alice"},
+			jiraToMM: map[assigneeKey]types.ID{{"instance-1", "acc-alice"}: "mm-user-alice"},
 		}
 
 		wh := &webhook{
@@ -237,7 +242,7 @@ func TestPostToChannelAssigneeUsesMattermostHandle(t *testing.T) {
 
 		p := newTestPluginWithAPI(api)
 		p.userStore = stubAssigneeUserStore{
-			jiraToMM: map[string]types.ID{"bob.jira": "mm-user-bob"},
+			jiraToMM: map[assigneeKey]types.ID{{"instance-1", "bob.jira"}: "mm-user-bob"},
 		}
 
 		wh := &webhook{
@@ -260,6 +265,46 @@ func TestPostToChannelAssigneeUsesMattermostHandle(t *testing.T) {
 		api.AssertExpectations(t)
 	})
 
+	t.Run("mentions the new assignee in a merged update without changing dedup inputs", func(t *testing.T) {
+		parsed, err := ParseWebhook([]byte(`{
+            "webhookEvent": "jira:issue_updated",
+            "issue_event_type_name": "issue_updated",
+            "user": {"displayName":"Bob"},
+            "issue": {"id":"10004", "key":"PROJ-4", "fields":{
+                "assignee":{"accountId":"acc-alice", "displayName":"Alice Smith"}
+            }},
+            "changelog":{"items":[
+                {"field":"priority", "fromString":"Low", "toString":"High"},
+                {"field":"assignee", "fromString":"Bob", "toString":"Alice Smith"}
+            ]}
+        }`))
+		require.NoError(t, err)
+		wh := parsed.(*webhook)
+		key := channelPostDedupKey("instance-2", wh, "channel-1")
+
+		api := &plugintest.API{}
+		fakeDedupKV(api)
+		api.On("GetUser", "mm-user-alice").Return(&model.User{Id: "mm-user-alice", Username: "alice"}, nil).Once()
+		api.On("CreatePost", mock.AnythingOfType("*model.Post")).Run(func(args mock.Arguments) {
+			attachments := args.Get(0).(*model.Post).Attachments()
+			require.Len(t, attachments, 1)
+			fields := attachments[0].Fields
+			require.Len(t, fields, 2)
+			assert.Equal(t, "**Priority:** ~~Low~~ High", fields[0].Value)
+			assert.Equal(t, "**Assignee:** ~~Bob~~ @alice", fields[1].Value)
+		}).Return(&model.Post{Id: "post-4"}, nil).Once()
+		p := newTestPluginWithAPI(api)
+		p.userStore = stubAssigneeUserStore{
+			jiraToMM: map[assigneeKey]types.ID{{"instance-2", "acc-alice"}: "mm-user-alice"},
+		}
+
+		_, _, err = wh.PostToChannel(p, "instance-2", "channel-1", "bot-user-id", "")
+		require.NoError(t, err)
+		assert.Equal(t, "**Assignee:** ~~Bob~~ Alice Smith", wh.fields[1].Value)
+		assert.Equal(t, key, channelPostDedupKey("instance-2", wh, "channel-1"))
+		api.AssertExpectations(t)
+	})
+
 	t.Run("keeps Jira display name when assignee is not connected", func(t *testing.T) {
 		api := &plugintest.API{}
 		fakeDedupKV(api)
@@ -270,7 +315,7 @@ func TestPostToChannelAssigneeUsesMattermostHandle(t *testing.T) {
 		}).Return(&model.Post{Id: "post-3"}, nil).Once()
 
 		p := newTestPluginWithAPI(api)
-		p.userStore = stubAssigneeUserStore{jiraToMM: map[string]types.ID{}}
+		p.userStore = stubAssigneeUserStore{jiraToMM: map[assigneeKey]types.ID{}}
 
 		wh := &webhook{
 			JiraWebhook: &JiraWebhook{

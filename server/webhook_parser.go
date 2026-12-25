@@ -601,10 +601,13 @@ func mergeWebhookEvents(events []*webhook) Webhook {
 			strike = ""
 		}
 		// Use the english language for now. Using the server's local might be better.
-		msg := "**" + cases.Title(language.English, cases.NoLower).String(event.fieldInfo.name) + ":** " + strike +
-			event.fieldInfo.from + strike + " " + event.fieldInfo.to
+		prefix := "**" + cases.Title(language.English, cases.NoLower).String(event.fieldInfo.name) + ":** " + strike +
+			event.fieldInfo.from + strike + " "
+		if event.eventTypes[eventUpdatedAssignee] {
+			merged.mergedAssignee = &mergedAssigneeField{index: len(merged.fields), prefix: prefix}
+		}
 		merged.fields = append(merged.fields, &model.MessageAttachmentField{
-			Value: msg,
+			Value: prefix + event.fieldInfo.to,
 			Short: false,
 		})
 	}
